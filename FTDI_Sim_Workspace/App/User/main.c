@@ -125,7 +125,11 @@ uint8_t RCC_Configuration( void )
 	                        RCC_APB2Periph_USART1 | RCC_APB2Periph_SPI1 | RCC_APB2Periph_TIM1 | RCC_APB2Periph_TIM8, ENABLE );
 	/* AFIO clock enable */
 	RCC_APB2PeriphClockCmd( RCC_APB2Periph_AFIO, ENABLE );
-    RCC_APB1PeriphClockCmd( RCC_APB1Periph_PWR|RCC_APB1Periph_USART3|RCC_APB1Periph_SPI2|RCC_APB1Periph_UART8, ENABLE ); //TODO:不记得为啥要开UART8了，先不管
+    RCC_APB1PeriphClockCmd( RCC_APB1Periph_PWR|RCC_APB1Periph_USART3|RCC_APB1Periph_SPI2|RCC_APB1Periph_SPI3|RCC_APB1Periph_UART7|RCC_APB1Periph_UART8, ENABLE );
+#if defined(JTAGATSPI3)
+    /* A7 CH32V305: SPI3 重映射到 PC10(SCK)/PC11(MISO)/PC12(MOSI) */
+    GPIO_PinRemapConfig( GPIO_Remap_SPI3, ENABLE );
+#endif
     /* 如果复用，其中的PB3、PB4对应与单片机的JTAG功能,所以必须先禁用JTAG功能 */
 #if( DEF_DEBUG_FUN_EN == 1 )
     GPIO_PinRemapConfig( GPIO_Remap_SWJ_Disable, ENABLE );
@@ -512,7 +516,9 @@ int main(void)
 
         // 优先在主循环上下文消化 EP0 挂起的状态变更控制请求，消除 ISR 并发竞态
         extern void ftdi_poll_pending_ctrl(void);
+        extern void ftdi_poll_extra_intf(void);
         ftdi_poll_pending_ctrl();
+        ftdi_poll_extra_intf();
         // 按照ms计时
 		soft_timer_task(); 
 

@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 
-namespace FTLinkStudio.Services;
+namespace XLinkStudio.Services;
 
 public sealed class MpssePinConfig
 {
@@ -30,7 +30,8 @@ public sealed class BoardBuildConfig
     public string BootBtnPort { get; set; } = "GPIOA";
     public int BootBtnPin { get; set; } = 8;
 
-    // SWD on SPI2 (reserved)
+    // SWD on SPI2 (reserved / CMSIS-DAP v2)
+    public bool SwdDualWire { get; set; } = false;
     public string SwdClkPort { get; set; } = "GPIOB";
     public int SwdClkPin { get; set; } = 13;
     public string SwdDioPort { get; set; } = "GPIOB";
@@ -40,9 +41,17 @@ public sealed class BoardBuildConfig
     public string SwdNrstPort { get; set; } = "GPIOB";
     public int SwdNrstPin { get; set; } = 12;
 
+    // USB / CMSIS-DAP Strings
+    public string UsbManufStr { get; set; } = "Xilinx";
+    public string UsbProdStr { get; set; } = "XLink JTAG";
+    public string UsbUartStr { get; set; } = "XLink UART";
+    public string UsbDapStr { get; set; } = "XLink CMSIS-DAP v2";
+    public string DapVendorStr { get; set; } = "XLink";
+    public string UsbSnPrefix { get; set; } = "XL";
+
     // CMake build_options.cmake
     public string FtdiDev { get; set; } = "FT2232H";
-    public string ExtraIntf { get; set; } = "NONE";
+    public string ExtraIntf { get; set; } = "WINUSB";
     public bool ForceUsbFs { get; set; } = false;
     public bool UseHwSpi { get; set; } = true;
     public string OcTestMhz { get; set; } = "0";
@@ -247,6 +256,10 @@ public static class CodeGenerator
         sb.AppendLine("/* ============================================================================");
         sb.AppendLine(" * 7. CMSIS-DAP SWD 硬件 SPI2 加速预留引脚 (与 SPI1 JTAG / USART2 零冲突)");
         sb.AppendLine(" * ============================================================================ */");
+        sb.AppendLine("#ifndef SWD_SPI_DUAL_WIRE");
+        sb.AppendLine($"#define SWD_SPI_DUAL_WIRE      {(cfg.SwdDualWire ? 1 : 0)}");
+        sb.AppendLine("#endif");
+        sb.AppendLine();
         sb.AppendLine("#ifndef SWD_SPI_PERIPH");
         sb.AppendLine("#define SWD_SPI_PERIPH         SPI2");
         sb.AppendLine("#define SWD_SPI_RCC            RCC_APB1Periph_SPI2");
@@ -260,6 +273,19 @@ public static class CodeGenerator
         sb.AppendLine($"#define SWD_NRST_PORT          {cfg.SwdNrstPort}");
         sb.AppendLine($"#define SWD_NRST_PIN           GPIO_Pin_{cfg.SwdNrstPin}");
         sb.AppendLine("#endif");
+        sb.AppendLine();
+        sb.AppendLine("/* ============================================================================");
+        sb.AppendLine(" * 8. XLink USB / CMSIS-DAP 字符串配置 (由 XLinkStudio 生成)");
+        sb.AppendLine(" * ============================================================================ */");
+        string Esc(string s) => (s ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"");
+        string snPref = (cfg.UsbSnPrefix ?? "XL").PadRight(2, 'X')[..2];
+        sb.AppendLine($"#ifndef XLINK_USB_MANUF_STR\n#define XLINK_USB_MANUF_STR    \"{Esc(cfg.UsbManufStr)}\"\n#endif");
+        sb.AppendLine($"#ifndef XLINK_USB_PROD_STR\n#define XLINK_USB_PROD_STR     \"{Esc(cfg.UsbProdStr)}\"\n#endif");
+        sb.AppendLine($"#ifndef XLINK_USB_UART_STR\n#define XLINK_USB_UART_STR     \"{Esc(cfg.UsbUartStr)}\"\n#endif");
+        sb.AppendLine($"#ifndef XLINK_USB_DAP_STR\n#define XLINK_USB_DAP_STR      \"{Esc(cfg.UsbDapStr)}\"\n#endif");
+        sb.AppendLine($"#ifndef XLINK_DAP_VENDOR_STR\n#define XLINK_DAP_VENDOR_STR   \"{Esc(cfg.DapVendorStr)}\"\n#endif");
+        sb.AppendLine($"#ifndef XLINK_DAP_PRODUCT_STR\n#define XLINK_DAP_PRODUCT_STR  \"{Esc(cfg.UsbDapStr)}\"\n#endif");
+        sb.AppendLine($"#ifndef XLINK_USB_SN_PREFIX\n#define XLINK_USB_SN_PREFIX    \"{Esc(snPref)}\"\n#endif");
         sb.AppendLine();
         sb.AppendLine("/* ============================================================================");
         sb.AppendLine(" * Bootloader V2.x 共享元数据与防变砖备份寄存器协议");
@@ -296,11 +322,16 @@ public static class CodeGenerator
         return $$"""
 # ==============================================================================
 # FTDI_Sim_Workspace 统一编译配置文件 (App/build_options.cmake)
-# 由 FTLinkStudio 生成，支持通过命令行 -D<选项>=<值> 覆盖
+# 由 XLinkStudio 生成，支持通过命令行 -D<选项>=<值> 覆盖
 # ==============================================================================
 
 set(FTDI_DEV "{{cfg.FtdiDev}}" CACHE STRING "Emulated FTDI device: FT2232H | FT232H")
 set_property(CACHE FTDI_DEV PROPERTY STRINGS FT2232H FT232H)
+
+option(FTDI_SWAP_PORT_AB "Swap FT2232H Port A (JTAG/MPSSE) and Port B (UART)" OFF)
+
+set(BOARD_PROFILE "PMODMASTER" CACHE STRING "Target board profile: PMODMASTER | A7_CH32V305")
+set_property(CACHE BOARD_PROFILE PROPERTY STRINGS PMODMASTER A7_CH32V305)
 
 set(FTDI_EXTRA_INTF "{{cfg.ExtraIntf}}" CACHE STRING "Extra composite USB interface on MI_02: NONE | HID | WINUSB")
 set_property(CACHE FTDI_EXTRA_INTF PROPERTY STRINGS NONE HID WINUSB)
@@ -313,6 +344,7 @@ option(FTDI_UID_SERIAL "Derive unique USB & EEPROM Serial Number from CH32 96-bi
 option(BOOTLOADER_BTN_ENABLE "Enable physical Bootloader trigger button" {{OnOff(cfg.BootBtnEnable)}})
 option(TARGET_NRST_ENABLE "Enable target board hardware nRST output on ADBUS4" {{OnOff(adbus4.Enabled)}})
 option(TARGET_VREF_ENABLE "Enable target board VREF presence sense on ADBUS7" {{OnOff(adbus7.Enabled)}})
+option(SWD_SPI_DUAL_WIRE "Enable dual-wire SWD (PB15 MOSI + 470R + PB14 MISO)" {{OnOff(cfg.SwdDualWire)}})
 
 if(FTDI_DEV STREQUAL "FT2232H")
     add_compile_definitions(FTDI_DEV=1)
@@ -374,7 +406,27 @@ else()
     add_compile_definitions(TARGET_VREF_ENABLE=0)
 endif()
 
-message(STATUS "FTDI_Sim Build Config: FTDI_DEV=${FTDI_DEV}, FTDI_EXTRA_INTF=${FTDI_EXTRA_INTF}, FTDI_FORCE_USB_FS=${FTDI_FORCE_USB_FS}, USE_HWSPI=${USE_HWSPI}, OC_TEST_MHZ=${OC_TEST_MHZ}, UID_SN=${FTDI_UID_SERIAL}, BTN=${BOOTLOADER_BTN_ENABLE}, NRST=${TARGET_NRST_ENABLE}, VREF=${TARGET_VREF_ENABLE}, DEBUG=${DEBUGPRINT_ENABLE}")
+if(SWD_SPI_DUAL_WIRE)
+    add_compile_definitions(SWD_SPI_DUAL_WIRE=1)
+else()
+    add_compile_definitions(SWD_SPI_DUAL_WIRE=0)
+endif()
+
+if(FTDI_SWAP_PORT_AB)
+    add_compile_definitions(FTDI_SWAP_PORT_AB=1)
+else()
+    add_compile_definitions(FTDI_SWAP_PORT_AB=0)
+endif()
+
+if(BOARD_PROFILE STREQUAL "PMODMASTER")
+    add_compile_definitions(BOARD_PMODMASTER=1)
+elseif(BOARD_PROFILE STREQUAL "A7_CH32V305")
+    add_compile_definitions(BOARD_A7_CH32V305=1)
+else()
+    message(FATAL_ERROR "Invalid BOARD_PROFILE='${BOARD_PROFILE}'. Expected PMODMASTER or A7_CH32V305.")
+endif()
+
+message(STATUS "XLink Build Config: BOARD=${BOARD_PROFILE}, FTDI_DEV=${FTDI_DEV}, SWAP_AB=${FTDI_SWAP_PORT_AB}, FTDI_EXTRA_INTF=${FTDI_EXTRA_INTF}, SWD_DUAL_WIRE=${SWD_SPI_DUAL_WIRE}, FTDI_FORCE_USB_FS=${FTDI_FORCE_USB_FS}, USE_HWSPI=${USE_HWSPI}, OC_TEST_MHZ=${OC_TEST_MHZ}, UID_SN=${FTDI_UID_SERIAL}, BTN=${BOOTLOADER_BTN_ENABLE}, NRST=${TARGET_NRST_ENABLE}, VREF=${TARGET_VREF_ENABLE}, DEBUG=${DEBUGPRINT_ENABLE}")
 """;
     }
 

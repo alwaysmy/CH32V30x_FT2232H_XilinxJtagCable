@@ -132,3 +132,64 @@
   - 连续两轮端到端实测（含完整 App `V1.5.0` -> D2XX `0xF0` 软触发 -> WinUSB `4348:55E1` `CMD_IAP_INFO` 识别 `FTLINK-BL V2.1.0` -> `CMD_IAP_ERASE` -> `27,560 B` 烧录 -> 全片校验 -> `CMD_IAP_END` 自动重启 -> 回读验证 `APP=V1.5.0 BL=V2.1.0 USB=HS`），全程 **~4 s**，0 错误、无需 `WCHIAPToolCLI.exe`。
 - **MPSSE 与 JTAG 回归**：`tests/test_usb_mpsse_suite.py` 全 7 项（默认未启用扩展引脚配置下的 T-USB-07 影子寄存器与 `0xD0/0xFF` Vivado 兼容掩码）**PASS**；`tests/test_jtag_bypass_spi.py` 实板 `XC7Z020 + DAP` 2048 B @ 18 MHz SPI1+DMA **100% 逐位一致**。
 - **DeepSeek (`omp-deepseek-flash`) 审查闭环**：修复 Bootloader WCID Properties 长度（`0x8E/0x84 -> 0x8C/0x82`）、产品名字符串截断（`0x2A -> 0x2C`）、USBFS `CMD_IAP_INFO` 响应、`CMD_IAP_VERIFY` 长度越界校验、VREF_DET (`ADBUS7`) 防误输出保护、复位/退出 MPSSE 自动释放扩展 GPIO、默认 `ADBUS6` 由 `PB6` (USBHS_DM) 改至 `PB8`，以及 `D2xxNative.cs` 硬件标志位解码对齐。
+
+## 9. v1.6.0 CMSIS-DAP v2 纯 Bit-Bang SWD C 级优化与对比实测 (PMODMaster)
+
+- **硬件接线与配置**：`PMODMaster_CH32V30x_20260405` (`CH32V307RCT6`, D2XX SN `1549C1A`, USB `XL1549C1W`)，J105 实际连线修正 `SWD_DIO_PIN = PB14`、`SWD_DIO_IN_PIN = PB15`，`DAP_ID_PACKET_COUNT = 1`，连接 Cortex-M4 目标板（`DPIDR 0x2ba01477`、`CPUID 0x410fc241`）。
+- **反汇编根因与优化措施**（`App/User/dap/dap_phy_ch32v30x.c`）：
+  - 优化前（全局 `-Os`）：`swdio_read`、`swd_write_bit_fast`、`swd_write_bit`、`swd_read_bit` 均未被内联，单个 32-bit Word 传输产生 **45 次 `jal`/`ret` 调用**，且函数内反复重新加载 `GPIOB` 基址 `0x40010c00`。
+  - C 级优化：热路径函数统一加 `__attribute__((always_inline))`，`dap_phy_swd_transfer` 加 `__attribute__((optimize("O2")))`；`swd_write_bit_fast` 在同端口时合并为单次 `BSHR` 原子写入（同时置 DIO 与拉低 SWCLK，去分支）；8-bit Request Header 与 3-bit ACK 在高速路径同样走 `fast` 内联。
+  - 优化后 `riscv-wch-elf-objdump` 确认 `dap_phy_swd_transfer` 内 **`jal` 计数降为 0**。
+  - **是否需要手写 RISC-V 汇编**：不需要。`-O2` + `always_inline` 后瓶颈已转移到 CH32V30x APB2 GPIO 访问延迟、目标板 SWD 建立时间与 USB 往返，手写汇编额外收益预计 `< 10%`，且影响后续 GD32 / ESP32 移植。
+- **`pyocd` 16 KB Flash 双次读回校验对比**（全程 0 错误）：
+
+| 请求 SWD 频率 | 优化前耗时 (ms) | 优化前吞吐 (KB/s) | 优化后耗时 (ms) | 优化后吞吐 (KB/s) | 提升幅度 |
+|---|---|---|---|---|---|
+| 1 MHz | 337.9 | 47.4 | **203.8** | **78.5** | **+65.6%** |
+| 4 MHz | 113.9 | 140.5 | **48.2** | **331.9** | **+136.2%** |
+| 8 MHz | 51.2 | 312.2 | **30.2** | **529.7** | **+69.7%** |
+| 12 MHz | 51.3 | 312.2 | **31.7** | **505.3** | **+61.9%** |
+| 16 MHz | 51.0 | 313.8 | **30.0** | **534.1** | **+70.2%** |
+| 20 MHz | 50.9 | 314.5 | **30.0** | **532.6** | **+69.3%** |
+
+## 10. A7 (`CH32V305GBU6`) FT2232H 适配与 Vivado 全功能实测
+
+- **板卡与固件配置**：`BOARD_PROFILE=A7_CH32V305`（`CH32V305GBU6`, `ChipID 0x305b0568`, UID `cd-ab-a0-96-a7-bc-14-ff`），`SPI3` 重映射 JTAG（`PC10=TCK, PC11=TDO, PC12=TDI, PD2=TMS`, `DMA2_Ch1/2`），`UART7`（`PC2=TX, PC3=RX`, `DMA2_Ch8/9`, `COM17`），`FTDI_EXTRA_INTF=NONE`，`BOOTLOADER_BTN_ENABLE=0`（避开 `PA8=MCU_IO1`）。
+- **Windows 10 枚举与 `XLinkStudio --info` 回读**：
+  - USB 复合设备 `USB\VID_0403&PID_6010\XL19E80D`，Port A 为 `USB Serial Converter A` (`19E80DA`)，Port B 为 `USB Serial Converter B` -> `USB Serial Port (COM17)` (`19E80DB`)，与同机 PMODMaster (`1549C1A`/`1549C1B`) 零冲突。
+  - `XLinkStudio.exe --info --sn 19E80DA --json`：`AppVersion = V1.6.0`, `BootloaderVersion = V2.1.0`, `ExtraIntfName = NONE`, `Uid32Hex = 0x0DE8198C`, `IsUsbHighSpeed = true`, `HwFlagsSummary = HWSPI, UID_SN, FT2232H`。
+- **Vivado 2018.3.1 实测（目标 `xc7a35t` + `W25Q128BV` 16 MB SPI Flash）**：
+
+| 测试项 | 状态 | 实测结果 |
+|---|---|---|
+| JTAG 识别与高频扫描 | **PASS** | `xc7a35t_0`（`IDCODE 0x0362D093`），**15 MHz & 30 MHz** 均稳定刷新 |
+| Boot from Flash (`boot_hw_device`) | **PASS** | `Done pin status: HIGH`，`DONE=1`，`BOOT_STATUS=0x00000001` |
+| 间接编程 Bitstream 加载 | **PASS** | `program_hw_devices` 耗时 5 s，`End of startup status: HIGH` |
+| SPI Flash 全片回读 (`readback_hw_cfgmem`) | **PASS** | 识别 `EF 40 18`（`w25q128bv`），**16,777,216 B 耗时 46.96 s（~357 KB/s）** |
+| 回读数据头校验 & 恢复启动 | **PASS** | 命中 Xilinx 7 系列同步字 `00 00 00 BB 11 22 00 44 ... AA 99 55 66`，回读后 `boot_hw_device` 恢复 `DONE=1` |
+
+## 11. WCH-LinkE / `wlink` / OpenOCD 烧录排查记录
+
+- **工具目录**：`tools/production/` 已归档独立版 `wlink.exe`（`0.1.1`）与纯 ASCII/CRLF 一键脚本 `provision_wlink.bat`（优先调用 MounRiver WCH OpenOCD，回落至 `wlink.exe`）。
+- **已验证的工具限制（交叉核对 `wch-debug-tool`）**：
+  1. **OpenOCD 多探针限制**：WCH OpenOCD `wlinke` 驱动在多根 WCH-LinkE 并插时无法可靠选择非 0 号探针（`wlink_set_index 1` 失败），量产或调试时应仅保留目标探针在 `index 0`。
+  2. **OpenOCD 页擦除白名单限制**（参考 `wch-debug-tool` `wlinke.c:2040`）：`CH32V305CCT6` 与 `CH32V307RCT6` 不在内置页擦除白名单内，直接 `program` 会触发整片擦除，保留 IAP 时应使用 `wlink flash`（不带 `-e`）或在 `init` 前执行 `page_erase`。
+  3. **A7 `CH32V305GBU6` + WCH-LinkE `02468F0686E2` (v2.18) 的 EP2 写 Flash 超时**：该组合在 `wlink 0.1.1` 与 WCH OpenOCD 下调用内置 `WriteFlash`（EP2 批量写）均在 5 s 后超时，而直接通过 OpenOCD 解锁 `FLASH->KEYR` 写半字完全正常。最终通过 OpenOCD `load_image` 将 92 B 写 Flash 小程序与 Bootloader 载入 SRAM 执行并 `verify_image` 通过，复位后枚举出 `4348:55E1` WinUSB Bootloader，再由 `XLinkStudio --flash` 走 USB 2.0 HS 完成 App 升级。
+- **`provision_wlink.bat` 语法修正**：已将 `set "BL_OCD=..."` 变量替换移出 `if (...)` 代码块，并移除 `echo` 文本内的裸括号，避免 `cmd.exe` 解析报错。
+
+## 12. 串口回环、三路并发（JTAG + UART + CMSIS-DAP v2）与双模型代码审查收口
+
+- **UART 回环验证**：
+  - `COM14`（PMODMaster `USART2 PA2<->PA3` 短接）@ 115200 bps：`1024/1024 B` 完整回环通过（91.9 ms，0 误码）。
+  - `COM17`（A7 `UART7 PC2/PC3` -> FPGA Bank34 `N4/N3`）@ 115200 bps：端口正常打开并完成 1024 B 发送，`rx=0`（符合预期，当前 FPGA 固件未短接 `N4<->N3`）。
+- **PMODMaster 三路并发压力实测**（同一 USB 2.0 HS 复合设备 `VID_0403&PID_6010` 同时开启）：
+  - `MI_00` JTAG（`1549C1A`，MPSSE 内部回环 `0x84`）：**15/15 x 2 KB PASS**（`269.6 KB/s`，0.11 s，0 错包）。
+  - `MI_01` UART（`COM14`，1 Mbps 外接回环）：**15/15 x 2 KB PASS**（`30,720 / 30,720 B`，0 错字节）。
+  - `MI_02` CMSIS-DAP v2（`XL1549C1W`，16 MHz 实连 Cortex-M4）：**10/10 x 16 KB PASS**（`269.2 KB/s`，0.59 s，0 错误）。
+- **双模型代码审查（GPT-6.3-Astra-Low + DeepSeek-V4.1-Flash）关闭项**：
+  1. `App/User/dap/dap_core.c`（P0/P1/P2）：为 `handle_dap_info()` 与 `ID_DAP_ResetTarget` 补齐 `resp_max` 边界检查并在 `dap_core_execute()` 防护无符号下溢；修正 `handle_dap_transfer()` 提前退出时的 `items_consumed` 跳过计数偏差与 `count==0` 默认 `SWD_ACK_OK`；在 `handle_dap_transfer()` / `handle_dap_transfer_block()` 读循环前限制最大输出字数，杜绝 `resp_count` 与实际返回字数不一致；`ID_DAP_TransferAbort` 按规范不回包，`ID_DAP_WriteABORT` 校验 SWD ACK。
+  2. `App/User/dap/dap_transport_usb.c`（P1）：检查 `usbd_ep_start_write()` 返回值，发送启动失败时立即清零 `s_tx_busy` 防止端点永久死锁。
+  3. `App/User/dap/dap_phy_ch32v30x.c`（P2）：`dap_phy_swj_pins()` 未连接时不再无条件改写 `nRST`，仅在 `pin_sel` 选中 `nRESET` 时驱动。
+  4. `App/User/board_cfg.h`（P1）：按 `SWD_SPI_DUAL_WIRE` 自动切换引脚宏（`0` 时保持当前单线 `PB14` Bit-Bang；`1` 时自动映射为 `PB15=SPI2_MOSI` 输出 + `PB14=SPI2_MISO` 输入），消除注释与宏错位。
+  5. `tools/production/provision_wlink.bat`（P0/P2）：OpenOCD 路径改为单次 `flash erase_sector` + 两次 `flash write_image` + `verify_image`（避免二次 `program` 在 CH32V307RCT6/CH32V305CCT6 上整片误擦 Bootloader）；补齐 `wlink reset` 错误码检查与路径引号。
+  6. `tools/XLinkStudio/Services/CodeGenerator.cs`（P1）：补全 `FTDI_SWAP_PORT_AB`、`BOARD_PROFILE` 与 `SWD_SPI_DUAL_WIRE` 的 CMake 宏注入，避免重新生成覆盖配置。

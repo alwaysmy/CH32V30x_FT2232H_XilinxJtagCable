@@ -6,9 +6,9 @@
 // #include "cherryrb/chry_ringbuffer.h"
 
 #define APP_VER_MAJOR    1U
-#define APP_VER_MINOR    5U
+#define APP_VER_MINOR    6U
 #define APP_VER_PATCH    0U
-#define FIRMWARE_VERSION "V1.5.0"
+#define FIRMWARE_VERSION "V1.6.0"
 #define BUILD_INFO FIRMWARE_VERSION " (" __DATE__ " " __TIME__ ")"
 
 #ifndef DEBUGPRINT_ENABLE

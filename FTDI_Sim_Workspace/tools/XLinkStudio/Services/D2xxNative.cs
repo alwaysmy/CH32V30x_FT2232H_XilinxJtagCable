@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 
-namespace FTLinkStudio.Services;
+namespace XLinkStudio.Services;
 
 public sealed record FtdiDeviceItem(
     uint Index,

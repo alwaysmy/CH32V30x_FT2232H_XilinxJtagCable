@@ -176,22 +176,62 @@
 /* ============================================================================
  * 7. CMSIS-DAP SWD 硬件 SPI2 加速预留引脚 (与 SPI1 JTAG / USART2 零冲突)
  *    - SWCLK  : PB13 (SPI2_SCK)
- *    - SWDIO  : PB15 (SPI2_MOSI, 单线双向 Half-Duplex 或串 470R 接 PB14)
- *    - SWDIO_I: PB14 (SPI2_MISO, 可选双线零切换加速)
+ *    - 双线硬件 SPI2 模式 (SWD_SPI_DUAL_WIRE=1):
+ *        SWDIO_OUT = PB15 (SPI2_MOSI) --[470R]--> Target SWDIO
+ *        SWDIO_IN  = PB14 (SPI2_MISO) ----------> Target SWDIO
+ *    - 单线 Bit-Bang 模式 (SWD_SPI_DUAL_WIRE=0, 当前 PMODMaster 实测接线):
+ *        SWDIO     = PB14 (单线双向)
  *    - nRST   : PB12 (开漏复位输出)
  * ============================================================================ */
+#ifndef SWD_SPI_DUAL_WIRE
+#define SWD_SPI_DUAL_WIRE      0 /* 0=单线 PB14 Bit-Bang, 1=双线 PB15(MOSI)+470R+PB14(MISO) */
+#endif
+
 #ifndef SWD_SPI_PERIPH
 #define SWD_SPI_PERIPH         SPI2
 #define SWD_SPI_RCC            RCC_APB1Periph_SPI2
 #define SWD_GPIO_RCC           RCC_APB2Periph_GPIOB
 #define SWD_CLK_PORT           GPIOB
 #define SWD_CLK_PIN            GPIO_Pin_13
+#if SWD_SPI_DUAL_WIRE
 #define SWD_DIO_PORT           GPIOB
-#define SWD_DIO_PIN            GPIO_Pin_15
+#define SWD_DIO_PIN            GPIO_Pin_15 /* SPI2_MOSI (经 470R 串阻接 SWDIO) */
 #define SWD_DIO_IN_PORT        GPIOB
-#define SWD_DIO_IN_PIN         GPIO_Pin_14
+#define SWD_DIO_IN_PIN         GPIO_Pin_14 /* SPI2_MISO (直连 SWDIO 采样) */
+#else
+#define SWD_DIO_PORT           GPIOB
+#define SWD_DIO_PIN            GPIO_Pin_14 /* 当前单线 Bit-Bang 双向 SWDIO */
+#define SWD_DIO_IN_PORT        GPIOB
+#define SWD_DIO_IN_PIN         GPIO_Pin_15
+#endif
 #define SWD_NRST_PORT          GPIOB
 #define SWD_NRST_PIN           GPIO_Pin_12
+#endif
+
+/* ============================================================================
+ * 8. XLink USB / CMSIS-DAP 字符串配置 (可通过 XLinkStudio UI 自定义)
+ *    注意: XLINK_USB_MANUF_STR 必须保持 "Xilinx" 以保证 Vivado 正常识别
+ * ============================================================================ */
+#ifndef XLINK_USB_MANUF_STR
+#define XLINK_USB_MANUF_STR    "Xilinx"
+#endif
+#ifndef XLINK_USB_PROD_STR
+#define XLINK_USB_PROD_STR     "XLink JTAG"
+#endif
+#ifndef XLINK_USB_UART_STR
+#define XLINK_USB_UART_STR     "XLink UART"
+#endif
+#ifndef XLINK_USB_DAP_STR
+#define XLINK_USB_DAP_STR      "XLink CMSIS-DAP v2"
+#endif
+#ifndef XLINK_DAP_VENDOR_STR
+#define XLINK_DAP_VENDOR_STR   "XLink"
+#endif
+#ifndef XLINK_DAP_PRODUCT_STR
+#define XLINK_DAP_PRODUCT_STR  "XLink CMSIS-DAP v2"
+#endif
+#ifndef XLINK_USB_SN_PREFIX
+#define XLINK_USB_SN_PREFIX    "XL"
 #endif
 
 /* ============================================================================

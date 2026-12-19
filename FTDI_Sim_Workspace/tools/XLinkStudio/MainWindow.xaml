@@ -1,9 +1,9 @@
-<Window x:Class="FTLinkStudio.MainWindow"
+<Window x:Class="XLinkStudio.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:svc="clr-namespace:FTLinkStudio.Services"
-        Title="FTLink Studio V1.5.0 — CH32V30x FT2232H 原生 WinUSB 升级与引脚配置工具"
-        Width="1040" Height="760" MinWidth="920" MinHeight="660"
+        xmlns:svc="clr-namespace:XLinkStudio.Services"
+        Title="XLink Studio V1.6.0 — CH32V30x FT2232H + CMSIS-DAP v2 升级与配置工具"
+        Width="1060" Height="780" MinWidth="940" MinHeight="680"
         WindowStartupLocation="CenterScreen"
         Background="#F6F8FA"
         FontFamily="Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI"
@@ -18,13 +18,13 @@
         <!-- Header -->
         <DockPanel Grid.Row="0" Margin="0,0,0,12">
             <StackPanel DockPanel.Dock="Left">
-                <TextBlock Text="FTLink Studio" FontSize="22" FontWeight="Bold" Foreground="#1F2328"/>
-                <TextBlock Text="CH32V30x FT2232H/FT232H 免驱 WinUSB (4348:55E1) 固件升级 &amp; 12 路 MPSSE GPIO / 编译配置生成器"
+                <TextBlock Text="XLink Studio" FontSize="22" FontWeight="Bold" Foreground="#1F2328"/>
+                <TextBlock Text="XLink (CH32V30x FT2232H + CMSIS-DAP v2) 免驱 WinUSB 升级 · Agent JSON CLI · 引脚/字符串配置生成器"
                            FontSize="12.5" Foreground="#59636E" Margin="0,2,0,0"/>
             </StackPanel>
             <Border DockPanel.Dock="Right" Background="#DDF4FF" BorderBrush="#54AEFF" BorderThickness="1"
                     CornerRadius="12" Padding="10,4" VerticalAlignment="Center">
-                <TextBlock Text="PerMonitorV2 High-DPI · Native WinUSB" FontSize="12" Foreground="#0969DA" FontWeight="SemiBold"/>
+                <TextBlock Text="PerMonitorV2 High-DPI · Native WinUSB · --json CLI" FontSize="12" Foreground="#0969DA" FontWeight="SemiBold"/>
             </Border>
         </DockPanel>
 
@@ -181,11 +181,47 @@
                                                   Checked="ConfigControl_Changed" Unchecked="ConfigControl_Changed"/>
                                         <CheckBox x:Name="ChkUidSn" Content="UID 唯一序列号" IsChecked="True" Margin="0,4,14,4"
                                                   Checked="ConfigControl_Changed" Unchecked="ConfigControl_Changed"/>
+                                        <CheckBox x:Name="ChkSwdDualWire" Content="SWD 双线加速 (PB15+470Ω+PB14)" Margin="0,4,14,4"
+                                                  Checked="ConfigControl_Changed" Unchecked="ConfigControl_Changed"/>
                                         <CheckBox x:Name="ChkForceFs" Content="强制 USB FS" Margin="0,4,14,4"
                                                   Checked="ConfigControl_Changed" Unchecked="ConfigControl_Changed"/>
                                         <CheckBox x:Name="ChkDebugPrint" Content="USART3 日志 (PB10)" Margin="0,4,14,4"
                                                   Checked="ConfigControl_Changed" Unchecked="ConfigControl_Changed"/>
                                     </WrapPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- USB / CMSIS-DAP Strings Card -->
+                            <Border Style="{StaticResource CardBorder}">
+                                <StackPanel>
+                                    <TextBlock Text="USB 与 CMSIS-DAP 字符串配置 (Manufacturer 建议保持 Xilinx 以兼容 Vivado)"
+                                               FontSize="14" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                                    <UniformGrid Columns="2">
+                                        <StackPanel Orientation="Horizontal" Margin="0,3">
+                                            <TextBlock Text="Manufacturer:" Width="92" VerticalAlignment="Center"/>
+                                            <TextBox x:Name="TxtUsbManuf" Width="155" Height="26" VerticalContentAlignment="Center" Padding="6,0" TextChanged="ConfigControl_Changed"/>
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" Margin="0,3">
+                                            <TextBlock Text="JTAG 名称:" Width="82" VerticalAlignment="Center"/>
+                                            <TextBox x:Name="TxtUsbProd" Width="155" Height="26" VerticalContentAlignment="Center" Padding="6,0" TextChanged="ConfigControl_Changed"/>
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" Margin="0,3">
+                                            <TextBlock Text="UART 名称:" Width="92" VerticalAlignment="Center"/>
+                                            <TextBox x:Name="TxtUsbUart" Width="155" Height="26" VerticalContentAlignment="Center" Padding="6,0" TextChanged="ConfigControl_Changed"/>
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" Margin="0,3">
+                                            <TextBlock Text="DAP 名称:" Width="82" VerticalAlignment="Center"/>
+                                            <TextBox x:Name="TxtUsbDap" Width="155" Height="26" VerticalContentAlignment="Center" Padding="6,0" TextChanged="ConfigControl_Changed"/>
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" Margin="0,3">
+                                            <TextBlock Text="DAP Vendor:" Width="92" VerticalAlignment="Center"/>
+                                            <TextBox x:Name="TxtDapVendor" Width="155" Height="26" VerticalContentAlignment="Center" Padding="6,0" TextChanged="ConfigControl_Changed"/>
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" Margin="0,3">
+                                            <TextBlock Text="SN 前缀 (2字符):" Width="96" VerticalAlignment="Center"/>
+                                            <TextBox x:Name="TxtSnPrefix" Width="70" MaxLength="2" Height="26" VerticalContentAlignment="Center" Padding="6,0" TextChanged="ConfigControl_Changed"/>
+                                        </StackPanel>
+                                    </UniformGrid>
                                 </StackPanel>
                             </Border>
 

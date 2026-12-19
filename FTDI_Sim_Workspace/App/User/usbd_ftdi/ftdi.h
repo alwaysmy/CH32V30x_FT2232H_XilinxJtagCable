@@ -23,7 +23,11 @@
 #define USE_HWSPI 1
 #endif
 
+#if defined(BOARD_A7_CH32V305)
+#define JTAGATSPI3
+#else
 #define JTAGATSPI1
+#endif
 #ifdef JTAGATSPI1
     // PMODMaster J103: PA4=TMS, PA5=TCK, PA6=TDO, PA7=TDI
     #define TCK_BASE GPIOA_BASE

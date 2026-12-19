@@ -6,9 +6,9 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using Microsoft.Win32;
-using FTLinkStudio.Services;
+using XLinkStudio.Services;
 
-namespace FTLinkStudio;
+namespace XLinkStudio;
 
 public partial class MainWindow : Window
 {
@@ -47,6 +47,14 @@ public partial class MainWindow : Window
         ColPin.ItemsSource = CodeGenerator.AvailablePins;
         ColInMode.ItemsSource = CodeGenerator.AvailableInputModes;
         GridMpssePins.ItemsSource = _config.MpssePins;
+
+        TxtUsbManuf.Text = _config.UsbManufStr;
+        TxtUsbProd.Text = _config.UsbProdStr;
+        TxtUsbUart.Text = _config.UsbUartStr;
+        TxtUsbDap.Text = _config.UsbDapStr;
+        TxtDapVendor.Text = _config.DapVendorStr;
+        TxtSnPrefix.Text = _config.UsbSnPrefix;
+        ChkSwdDualWire.IsChecked = _config.SwdDualWire;
     }
 
     private void AutoFillDefaultFirmwarePath()
@@ -287,8 +295,16 @@ public partial class MainWindow : Window
 
         _config.UseHwSpi = ChkHwSpi.IsChecked == true;
         _config.UidSerial = ChkUidSn.IsChecked == true;
+        _config.SwdDualWire = ChkSwdDualWire.IsChecked == true;
         _config.ForceUsbFs = ChkForceFs.IsChecked == true;
         _config.DebugPrint = ChkDebugPrint.IsChecked == true;
+
+        _config.UsbManufStr = TxtUsbManuf.Text.Trim();
+        _config.UsbProdStr = TxtUsbProd.Text.Trim();
+        _config.UsbUartStr = TxtUsbUart.Text.Trim();
+        _config.UsbDapStr = TxtUsbDap.Text.Trim();
+        _config.DapVendorStr = TxtDapVendor.Text.Trim();
+        _config.UsbSnPrefix = TxtSnPrefix.Text.Trim();
     }
 
     private void UpdateConfigPreview()

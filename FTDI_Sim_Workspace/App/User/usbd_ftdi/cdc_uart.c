@@ -8,11 +8,37 @@
 
 /*
  * FT2232H Channel B (UART):
- *   USART2: PA2 (TX, J103 Pin 9), PA3 (RX, J103 Pin 10)
- *   DMA1_Channel7: USART2_TX (Normal mode)
- *   DMA1_Channel6: USART2_RX (Circular mode)
+ *   - PMODMASTER (默认): USART2 PA2(TX)/PA3(RX), DMA1_Channel7(TX)/DMA1_Channel6(RX)
+ *   - BOARD_A7_CH32V305: UART7  PC2(TX)/PC3(RX), DMA2_Channel8(TX)/DMA2_Channel9(RX)
  * 无中断竞争设计：USB ISR 仅置标志，主循环 cdc_uart_poll() 统一推进 TX/RX 环形缓冲与乒乓 IN 提交。
  */
+#if defined(BOARD_A7_CH32V305)
+#define XLINK_UART             UART7
+#define XLINK_UART_RCC_APB1    RCC_APB1Periph_UART7
+#define XLINK_UART_GPIO_RCC    RCC_APB2Periph_GPIOC
+#define XLINK_UART_GPIO_PORT   GPIOC
+#define XLINK_UART_TX_PIN      GPIO_Pin_2
+#define XLINK_UART_RX_PIN      GPIO_Pin_3
+#define XLINK_UART_DMA_RCC     RCC_AHBPeriph_DMA2
+#define XLINK_UART_RX_DMA_CH   DMA2_Channel9
+#define XLINK_UART_TX_DMA_CH   DMA2_Channel8
+#define XLINK_UART_TX_DMA_DONE()  ((DMA2_EXTEN->INTFR & 0x00000002U) != 0U)
+#define XLINK_UART_TX_DMA_CLR()   do { DMA2_EXTEN->INTFCR = 0x0000000FU; } while (0)
+#define XLINK_UART_ALL_DMA_CLR()  do { DMA2_EXTEN->INTFCR = 0x000000FFU; } while (0)
+#else
+#define XLINK_UART             USART2
+#define XLINK_UART_RCC_APB1    RCC_APB1Periph_USART2
+#define XLINK_UART_GPIO_RCC    RCC_APB2Periph_GPIOA
+#define XLINK_UART_GPIO_PORT   GPIOA
+#define XLINK_UART_TX_PIN      GPIO_Pin_2
+#define XLINK_UART_RX_PIN      GPIO_Pin_3
+#define XLINK_UART_DMA_RCC     RCC_AHBPeriph_DMA1
+#define XLINK_UART_RX_DMA_CH   DMA1_Channel6
+#define XLINK_UART_TX_DMA_CH   DMA1_Channel7
+#define XLINK_UART_TX_DMA_DONE()  ((DMA1->INTFR & DMA1_FLAG_TC7) != 0U)
+#define XLINK_UART_TX_DMA_CLR()   do { DMA1->INTFCR = DMA1_IT_GL7; } while (0)
+#define XLINK_UART_ALL_DMA_CLR()  do { DMA1->INTFCR = DMA1_IT_GL6 | DMA1_IT_GL7; } while (0)
+#endif
 
 static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t uart_usb_out_buf[USB_PACKET_SIZE];
 static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t uart_usb_in_buf[2][USB_PACKET_SIZE];
@@ -62,7 +88,7 @@ static void usart2_apply_config(void)
 	RCC_ClocksTypeDef clocks;
 	RCC_GetClocksFreq(&clocks);
 
-	USART2->CTLR1 &= (uint16_t)(~USART_CTLR1_UE);
+	XLINK_UART->CTLR1 &= (uint16_t)(~USART_CTLR1_UE);
 
 	uint32_t baud = cur_baudrate;
 	if (baud < 300U) baud = 300U;
@@ -70,7 +96,7 @@ static void usart2_apply_config(void)
 
 	uint32_t brr = (clocks.PCLK1_Frequency + (baud / 2U)) / baud;
 	if (brr < 16U) brr = 16U;
-	USART2->BRR = (uint16_t)brr;
+	XLINK_UART->BRR = (uint16_t)brr;
 
 	uint16_t ctlr1 = USART_Mode_Tx | USART_Mode_Rx;
 	if (cur_parity == 1) {
@@ -80,7 +106,7 @@ static void usart2_apply_config(void)
 	} else {
 		ctlr1 |= USART_Parity_No | USART_WordLength_8b;
 	}
-	USART2->CTLR1 = ctlr1;
+	XLINK_UART->CTLR1 = ctlr1;
 
 	uint16_t ctlr2 = USART_StopBits_1;
 	if (cur_stopbits == 1) {
@@ -88,43 +114,42 @@ static void usart2_apply_config(void)
 	} else if (cur_stopbits == 2) {
 		ctlr2 = USART_StopBits_2;
 	}
-	USART2->CTLR2 = ctlr2;
-	USART2->CTLR3 = USART_DMAReq_Tx | USART_DMAReq_Rx;
+	XLINK_UART->CTLR2 = ctlr2;
+	XLINK_UART->CTLR3 = USART_DMAReq_Tx | USART_DMAReq_Rx;
 
-	USART2->CTLR1 |= USART_CTLR1_UE;
+	XLINK_UART->CTLR1 |= USART_CTLR1_UE;
 }
 
 static void usart2_hw_init(void)
 {
 	GPIO_InitTypeDef gpio = {0};
 
-	RCC_APB1PeriphClockCmd(RCC_APB1Periph_USART2, ENABLE);
-	RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOA, ENABLE);
-	RCC_AHBPeriphClockCmd(RCC_AHBPeriph_DMA1, ENABLE);
+	RCC_APB1PeriphClockCmd(XLINK_UART_RCC_APB1, ENABLE);
+	RCC_APB2PeriphClockCmd(XLINK_UART_GPIO_RCC, ENABLE);
+	RCC_AHBPeriphClockCmd(XLINK_UART_DMA_RCC, ENABLE);
 
-	/* PA2 = USART2_TX (AF_PP 50MHz), PA3 = USART2_RX (IPU) */
-	gpio.GPIO_Pin   = GPIO_Pin_2;
+	gpio.GPIO_Pin   = XLINK_UART_TX_PIN;
 	gpio.GPIO_Speed = GPIO_Speed_50MHz;
 	gpio.GPIO_Mode  = GPIO_Mode_AF_PP;
-	GPIO_Init(GPIOA, &gpio);
+	GPIO_Init(XLINK_UART_GPIO_PORT, &gpio);
 
-	gpio.GPIO_Pin   = GPIO_Pin_3;
+	gpio.GPIO_Pin   = XLINK_UART_RX_PIN;
 	gpio.GPIO_Mode  = GPIO_Mode_IPU;
-	GPIO_Init(GPIOA, &gpio);
+	GPIO_Init(XLINK_UART_GPIO_PORT, &gpio);
 
 	usart2_apply_config();
 
-	/* 启动 DMA1_Channel6 (USART2_RX) 循环接收 */
-	DMA1_Channel6->CFGR  = 0;
-	DMA1->INTFCR         = DMA1_IT_GL6 | DMA1_IT_GL7;
-	DMA1_Channel6->PADDR = (uint32_t)&USART2->DATAR;
-	DMA1_Channel6->MADDR = (uint32_t)uart_rx_dma_buf;
-	DMA1_Channel6->CNTR  = UART_RX_DMA_SIZE;
-	DMA1_Channel6->CFGR  = DMA_DIR_PeripheralSRC | DMA_MemoryInc_Enable |
-	                       DMA_PeripheralDataSize_Byte | DMA_MemoryDataSize_Byte |
-	                       DMA_Mode_Circular | DMA_Priority_VeryHigh | 0x0001U;
+	/* 启动 RX 循环 DMA */
+	XLINK_UART_RX_DMA_CH->CFGR  = 0;
+	XLINK_UART_ALL_DMA_CLR();
+	XLINK_UART_RX_DMA_CH->PADDR = (uint32_t)&XLINK_UART->DATAR;
+	XLINK_UART_RX_DMA_CH->MADDR = (uint32_t)uart_rx_dma_buf;
+	XLINK_UART_RX_DMA_CH->CNTR  = UART_RX_DMA_SIZE;
+	XLINK_UART_RX_DMA_CH->CFGR  = DMA_DIR_PeripheralSRC | DMA_MemoryInc_Enable |
+	                              DMA_PeripheralDataSize_Byte | DMA_MemoryDataSize_Byte |
+	                              DMA_Mode_Circular | DMA_Priority_VeryHigh | 0x0001U;
 
-	DMA1_Channel7->CFGR  = 0;
+	XLINK_UART_TX_DMA_CH->CFGR  = 0;
 	urx_rp = 0;
 	utx_rp = 0;
 	utx_wp = 0;
@@ -222,7 +247,7 @@ void cdc_uart_reset(uint8_t busid)
 	uin_busy = 0;
 
 	/* 丢弃未读 RX 残留 */
-	urx_rp = (uint16_t)((UART_RX_DMA_SIZE - DMA1_Channel6->CNTR) & (UART_RX_DMA_SIZE - 1));
+	urx_rp = (uint16_t)((UART_RX_DMA_SIZE - XLINK_UART_RX_DMA_CH->CNTR) & (UART_RX_DMA_SIZE - 1));
 }
 
 void cdc_uart_out_start(uint8_t busid)
@@ -246,15 +271,15 @@ void cdc_uart_configured(uint8_t busid)
 void cdc_uart_purge(uint8_t purge_rx, uint8_t purge_tx)
 {
 	if (purge_rx) {
-		urx_rp = (uint16_t)((UART_RX_DMA_SIZE - DMA1_Channel6->CNTR) & (UART_RX_DMA_SIZE - 1));
+		urx_rp = (uint16_t)((UART_RX_DMA_SIZE - XLINK_UART_RX_DMA_CH->CNTR) & (UART_RX_DMA_SIZE - 1));
 		*(uint16_t *)&uart_usb_in_buf[uin_fill_idx][0] = STATUS_WORD;
 		uin_fill_len = 2;
 		uart_line_err = 0;
 	}
 	if (purge_tx) {
 		uint8_t was_ready = uart_out_ready;
-		DMA1_Channel7->CFGR = 0;
-		DMA1->INTFCR = DMA1_IT_GL7;
+		XLINK_UART_TX_DMA_CH->CFGR = 0;
+		XLINK_UART_TX_DMA_CLR();
 		utx_dma_busy = 0;
 		utx_rp = 0;
 		utx_wp = 0;
@@ -291,9 +316,9 @@ void cdc_uart_poll(uint8_t busid)
 {
 	/* 1. 检查 TX DMA 完成且 TXE=1（确认末字节已移入移位寄存器，避免新 DMA 覆写 DATAR） */
 	if (utx_dma_busy) {
-		if ((DMA1->INTFR & DMA1_FLAG_TC7) && (USART2->STATR & USART_FLAG_TXE)) {
-			DMA1_Channel7->CFGR = 0;
-			DMA1->INTFCR = DMA1_IT_GL7;
+		if (XLINK_UART_TX_DMA_DONE() && (XLINK_UART->STATR & USART_FLAG_TXE)) {
+			XLINK_UART_TX_DMA_CH->CFGR = 0;
+			XLINK_UART_TX_DMA_CLR();
 			utx_rp = utx_next_rp;
 			utx_dma_busy = 0;
 		}
@@ -324,35 +349,35 @@ void cdc_uart_poll(uint8_t busid)
 		NVIC_EnableIRQ(USBHS_IRQn);
 	}
 
-	/* 3. 启动下一段 USART2 TX DMA */
+	/* 3. 启动下一段 UART TX DMA */
 	if (!utx_dma_busy && (utx_rp != utx_wp)) {
 		uint16_t contig = (utx_wp > utx_rp) ? (utx_wp - utx_rp) : (UART_TX_RING_SIZE - utx_rp);
 		if (contig > 512U) contig = 512U;
 		utx_next_rp = (uint16_t)((utx_rp + contig) & (UART_TX_RING_SIZE - 1));
 
-		DMA1_Channel7->CFGR = 0;
-		DMA1->INTFCR = DMA1_IT_GL7;
-		USART2->STATR &= (uint16_t)(~USART_FLAG_TC);
-		DMA1_Channel7->PADDR = (uint32_t)&USART2->DATAR;
-		DMA1_Channel7->MADDR = (uint32_t)&uart_tx_ring[utx_rp];
-		DMA1_Channel7->CNTR  = contig;
-		DMA1_Channel7->CFGR  = DMA_DIR_PeripheralDST | DMA_MemoryInc_Enable |
-		                       DMA_PeripheralDataSize_Byte | DMA_MemoryDataSize_Byte |
-		                       DMA_Priority_Medium | 0x0001U;
+		XLINK_UART_TX_DMA_CH->CFGR = 0;
+		XLINK_UART_TX_DMA_CLR();
+		XLINK_UART->STATR &= (uint16_t)(~USART_FLAG_TC);
+		XLINK_UART_TX_DMA_CH->PADDR = (uint32_t)&XLINK_UART->DATAR;
+		XLINK_UART_TX_DMA_CH->MADDR = (uint32_t)&uart_tx_ring[utx_rp];
+		XLINK_UART_TX_DMA_CH->CNTR  = contig;
+		XLINK_UART_TX_DMA_CH->CFGR  = DMA_DIR_PeripheralDST | DMA_MemoryInc_Enable |
+		                              DMA_PeripheralDataSize_Byte | DMA_MemoryDataSize_Byte |
+		                              DMA_Priority_Medium | 0x0001U;
 		utx_dma_busy = 1;
 	}
 
-	/* 4. 采样 USART2 硬件错误标志 (ORE/FE/PE/NE) 并映射到 FTDI Line Status 字节 */
-	uint16_t st = USART2->STATR;
+	/* 4. 采样 UART 硬件错误标志 (ORE/FE/PE/NE) 并映射到 FTDI Line Status 字节 */
+	uint16_t st = XLINK_UART->STATR;
 	if (st & (USART_FLAG_ORE | USART_FLAG_NE | USART_FLAG_FE | USART_FLAG_PE)) {
 		if (st & USART_FLAG_ORE) uart_line_err |= 0x02U; /* FTDI OE */
 		if (st & USART_FLAG_PE)  uart_line_err |= 0x04U; /* FTDI PE */
 		if (st & USART_FLAG_FE)  uart_line_err |= 0x08U; /* FTDI FE */
 	}
 
-	/* 5. 轮询 USART2 RX 循环 DMA，将新数据装入乒乓 USB IN 缓冲 */
+	/* 5. 轮询 UART RX 循环 DMA，将新数据装入乒乓 USB IN 缓冲 */
 	uint16_t mps = g_usb_mps;
-	uint16_t dma_wp = (uint16_t)((UART_RX_DMA_SIZE - DMA1_Channel6->CNTR) & (UART_RX_DMA_SIZE - 1));
+	uint16_t dma_wp = (uint16_t)((UART_RX_DMA_SIZE - XLINK_UART_RX_DMA_CH->CNTR) & (UART_RX_DMA_SIZE - 1));
 	while (urx_rp != dma_wp) {
 		uint16_t avail = (dma_wp > urx_rp) ? (dma_wp - urx_rp) : (UART_RX_DMA_SIZE - urx_rp);
 		uint16_t space = (uint16_t)(mps - uin_fill_len);

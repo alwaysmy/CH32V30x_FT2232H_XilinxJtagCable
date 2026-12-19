@@ -551,10 +551,31 @@ static uint8_t delay_6M[6] = {1, 5, 8, 12, 16, 20};
 //       delay = (100*div-320)/129;
 static uint8_t delay_30M[16] = {1, 1, 1, 1, 1, 2, 3, 4, 4, 5, 6, 7, 8, 8, 8, 9};
 
-#if (USE_HWSPI == 1) && defined(JTAGATSPI1)
+#if (USE_HWSPI == 1) && (defined(JTAGATSPI1) || defined(JTAGATSPI3))
+#if defined(JTAGATSPI3)
+#define JTAG_HWSPI            SPI3
+#define JTAG_SPI_DMA          DMA2
+#define JTAG_SPI_RX_CH        DMA2_Channel1
+#define JTAG_SPI_TX_CH        DMA2_Channel2
+#define JTAG_SPI_DMA_CLR()    do { DMA2->INTFCR = DMA2_IT_GL1 | DMA2_IT_GL2; } while (0)
+#define JTAG_SPI_RX_DONE()    ((DMA2->INTFR & DMA2_FLAG_TC1) != 0U)
+#define JTAG_SPI_TX_DONE()    ((DMA2->INTFR & DMA2_FLAG_TC2) != 0U)
+#define JTAG_SPI_PINS_TO_AF() do { GPIOC->CFGHR = (GPIOC->CFGHR & 0xFFF0F0FFU) | 0x000B0B00U; } while (0)
+#define JTAG_SPI_PINS_TO_IO() do { GPIOC->CFGHR = (GPIOC->CFGHR & 0xFFF0F0FFU) | 0x00030300U; } while (0)
+#else
+#define JTAG_HWSPI            SPI1
+#define JTAG_SPI_DMA          DMA1
+#define JTAG_SPI_RX_CH        DMA1_Channel2
+#define JTAG_SPI_TX_CH        DMA1_Channel3
+#define JTAG_SPI_DMA_CLR()    do { DMA1->INTFCR = DMA1_IT_GL2 | DMA1_IT_GL3; } while (0)
+#define JTAG_SPI_RX_DONE()    ((DMA1->INTFR & DMA1_FLAG_TC2) != 0U)
+#define JTAG_SPI_TX_DONE()    ((DMA1->INTFR & DMA1_FLAG_TC3) != 0U)
+#define JTAG_SPI_PINS_TO_AF() do { GPIOA->CFGLR = (GPIOA->CFGLR & 0x0F0FFFFFU) | 0xB0B00000U; } while (0)
+#define JTAG_SPI_PINS_TO_IO() do { GPIOA->CFGLR = (GPIOA->CFGLR & 0x0F0FFFFFU) | 0x30300000U; } while (0)
+#endif
 static uint8_t spi_rx_buf[512];
 static uint8_t spi_dummy_tx = 0xFF;
-static uint16_t spi1_prescaler = SPI_BaudRatePrescaler_8; /* 默认 18 MHz (APB2 144MHz / 8) */
+static uint16_t spi1_prescaler = SPI_BaudRatePrescaler_8; /* 默认 18 MHz (144MHz / 8) */
 static uint8_t spi1_hw_ready = 1;
 
 static void spi1_update_prescaler(int div)
@@ -583,76 +604,76 @@ static void spi1_update_prescaler(int div)
 
 static void spi1_dma_burst(const uint8_t *tx_buf, uint8_t *rx_buf, uint16_t len, uint8_t lsb_first)
 {
-	/* 1. 先配置并使能 SPI1 (保持 PA5/PA7 仍为 GPIO 且 TCK=0，避免切引脚前产生 SCK 毛刺) */
+	/* 1. 先配置并使能 SPI (保持 SCK/MOSI 仍为 GPIO 且 TCK=0，避免切引脚前产生 SCK 毛刺) */
 	TCK_PORT->BCR = TCK_MASK;
-	SPI1->CTLR1 = 0;
-	SPI1->CTLR2 = 0;
-	SPI1->CTLR1 = (uint16_t)(SPI_Mode_Master | SPI_DataSize_8b | SPI_CPOL_Low | SPI_CPHA_1Edge |
-	                         SPI_NSS_Soft | 0x0100U | spi1_prescaler |
-	                         (lsb_first ? SPI_FirstBit_LSB : SPI_FirstBit_MSB));
-	(void)SPI1->DATAR;
-	(void)SPI1->STATR;
-	SPI1->CTLR1 |= 0x0040U; /* SPE = 1，SPI1 内部 SCK 已锁定为低电平 */
+	JTAG_HWSPI->CTLR1 = 0;
+	JTAG_HWSPI->CTLR2 = 0;
+	JTAG_HWSPI->CTLR1 = (uint16_t)(SPI_Mode_Master | SPI_DataSize_8b | SPI_CPOL_Low | SPI_CPHA_1Edge |
+	                               SPI_NSS_Soft | 0x0100U | spi1_prescaler |
+	                               (lsb_first ? SPI_FirstBit_LSB : SPI_FirstBit_MSB));
+	(void)JTAG_HWSPI->DATAR;
+	(void)JTAG_HWSPI->STATR;
+	JTAG_HWSPI->CTLR1 |= 0x0040U; /* SPE = 1，SPI 内部 SCK 已锁定为低电平 */
 
-	/* 2. 将 PA5(SCK)/PA7(MOSI) 切为 50MHz 复用推挽 (0xB) */
-	GPIOA->CFGLR = (GPIOA->CFGLR & 0x0F0FFFFFU) | 0xB0B00000U;
+	/* 2. 将 SCK/MOSI 切为 50MHz 复用推挽 (0xB) */
+	JTAG_SPI_PINS_TO_AF();
 
-	/* 3. 配置 DMA1_Channel3 (SPI1_TX) 与可选 DMA1_Channel2 (SPI1_RX) */
-	DMA1_Channel3->CFGR = 0;
-	DMA1_Channel2->CFGR = 0;
-	DMA1->INTFCR = DMA1_IT_GL2 | DMA1_IT_GL3;
+	/* 3. 配置 TX DMA 与可选 RX DMA */
+	JTAG_SPI_TX_CH->CFGR = 0;
+	JTAG_SPI_RX_CH->CFGR = 0;
+	JTAG_SPI_DMA_CLR();
 
 	if (rx_buf != NULL) {
-		DMA1_Channel2->PADDR = (uint32_t)&SPI1->DATAR;
-		DMA1_Channel2->MADDR = (uint32_t)rx_buf;
-		DMA1_Channel2->CNTR  = len;
-		DMA1_Channel2->CFGR  = DMA_DIR_PeripheralSRC | DMA_MemoryInc_Enable |
-		                       DMA_PeripheralDataSize_Byte | DMA_MemoryDataSize_Byte |
-		                       DMA_Priority_VeryHigh;
-		SPI1->CTLR2 |= SPI_I2S_DMAReq_Rx;
-		DMA1_Channel2->CFGR |= 0x0001U;
+		JTAG_SPI_RX_CH->PADDR = (uint32_t)&JTAG_HWSPI->DATAR;
+		JTAG_SPI_RX_CH->MADDR = (uint32_t)rx_buf;
+		JTAG_SPI_RX_CH->CNTR  = len;
+		JTAG_SPI_RX_CH->CFGR  = DMA_DIR_PeripheralSRC | DMA_MemoryInc_Enable |
+		                        DMA_PeripheralDataSize_Byte | DMA_MemoryDataSize_Byte |
+		                        DMA_Priority_VeryHigh;
+		JTAG_HWSPI->CTLR2 |= SPI_I2S_DMAReq_Rx;
+		JTAG_SPI_RX_CH->CFGR |= 0x0001U;
 	}
 
-	DMA1_Channel3->PADDR = (uint32_t)&SPI1->DATAR;
-	DMA1_Channel3->MADDR = (uint32_t)(tx_buf ? tx_buf : &spi_dummy_tx);
-	DMA1_Channel3->CNTR  = len;
-	DMA1_Channel3->CFGR  = DMA_DIR_PeripheralDST |
-	                       (tx_buf ? DMA_MemoryInc_Enable : DMA_MemoryInc_Disable) |
-	                       DMA_PeripheralDataSize_Byte | DMA_MemoryDataSize_Byte |
-	                       DMA_Priority_High;
-	SPI1->CTLR2 |= SPI_I2S_DMAReq_Tx;
-	DMA1_Channel3->CFGR |= 0x0001U;
+	JTAG_SPI_TX_CH->PADDR = (uint32_t)&JTAG_HWSPI->DATAR;
+	JTAG_SPI_TX_CH->MADDR = (uint32_t)(tx_buf ? tx_buf : &spi_dummy_tx);
+	JTAG_SPI_TX_CH->CNTR  = len;
+	JTAG_SPI_TX_CH->CFGR  = DMA_DIR_PeripheralDST |
+	                        (tx_buf ? DMA_MemoryInc_Enable : DMA_MemoryInc_Disable) |
+	                        DMA_PeripheralDataSize_Byte | DMA_MemoryDataSize_Byte |
+	                        DMA_Priority_High;
+	JTAG_HWSPI->CTLR2 |= SPI_I2S_DMAReq_Tx;
+	JTAG_SPI_TX_CH->CFGR |= 0x0001U;
 
 	/* 4. 等待 DMA 及 SPI 总线完全结束（等待期间持续推进 Ch B UART DMA 防止并发溢流） */
 #if (FTDI_DEV != FT232H)
 	extern void cdc_uart_poll(uint8_t busid);
 #endif
 	if (rx_buf != NULL) {
-		while ((DMA1->INTFR & DMA1_FLAG_TC2) == 0) {
+		while (!JTAG_SPI_RX_DONE()) {
 #if (FTDI_DEV != FT232H)
 			cdc_uart_poll(0);
 #endif
 		}
 	} else {
-		while ((DMA1->INTFR & DMA1_FLAG_TC3) == 0) {
+		while (!JTAG_SPI_TX_DONE()) {
 #if (FTDI_DEV != FT232H)
 			cdc_uart_poll(0);
 #endif
 		}
 	}
-	while ((SPI1->STATR & SPI_I2S_FLAG_TXE) == 0) { }
-	while ((SPI1->STATR & SPI_I2S_FLAG_BSY) != 0) { }
+	while ((JTAG_HWSPI->STATR & SPI_I2S_FLAG_TXE) == 0) { }
+	while ((JTAG_HWSPI->STATR & SPI_I2S_FLAG_BSY) != 0) { }
 
-	/* 5. 先将 PA5/PA7 切回 GPIO 50MHz 推挽 (TCK=0)，再关 SPI1，彻底消除关 SPE 时的 SCK 毛刺 */
+	/* 5. 先将 SCK/MOSI 切回 GPIO 50MHz 推挽 (TCK=0)，再关 SPI，彻底消除关 SPE 时的 SCK 毛刺 */
 	TCK_PORT->BCR = TCK_MASK;
-	GPIOA->CFGLR = (GPIOA->CFGLR & 0x0F0FFFFFU) | 0x30300000U;
+	JTAG_SPI_PINS_TO_IO();
 
-	DMA1_Channel3->CFGR = 0;
-	DMA1_Channel2->CFGR = 0;
-	SPI1->CTLR2 = 0;
-	(void)SPI1->DATAR;
-	(void)SPI1->STATR;
-	SPI1->CTLR1 &= (uint16_t)(~0x0040U);
+	JTAG_SPI_TX_CH->CFGR = 0;
+	JTAG_SPI_RX_CH->CFGR = 0;
+	JTAG_HWSPI->CTLR2 = 0;
+	(void)JTAG_HWSPI->DATAR;
+	(void)JTAG_HWSPI->STATR;
+	JTAG_HWSPI->CTLR1 &= (uint16_t)(~0x0040U);
 }
 #endif
 
@@ -672,7 +693,7 @@ static void jtag_set_delay(int div)
 			jtag_delay_value = (100*div - 320 + 65)/129;
 		}
 	}
-#if (USE_HWSPI == 1) && defined(JTAGATSPI1)
+#if (USE_HWSPI == 1) && (defined(JTAGATSPI1) || defined(JTAGATSPI3))
 	spi1_update_prescaler(div);
 #endif
 }
@@ -992,7 +1013,7 @@ int mpsse_execute(uint8_t *req, int req_size)
 			case MPSSE_TRANSMIT_BYTES:
 			{
 				MPSSE_DEBUG("M_TT\n");
-				#if (USE_HWSPI == 1) && defined(JTAGATSPI1)
+				#if (USE_HWSPI == 1) && (defined(JTAGATSPI1) || defined(JTAGATSPI3))
 				/* 仅对 Mode 0 (CPOL=0, CPHA=0: -ve写 / +ve读) 且非回环、频率>=375kHz 且 >=4B 走硬件 SPI1+DMA，彻底规避 CPOL=1 切引脚毛刺 */
 				int use_spi_mode0 = spi1_hw_ready && !(m_ctrl & CTRL_LOOPBACK) &&
 				                    ((m_cmd & CF_WTDI) ? ((m_cmd & CF_WCLK_F) != 0) : ((m_cmd & CF_RCLK_F) == 0));

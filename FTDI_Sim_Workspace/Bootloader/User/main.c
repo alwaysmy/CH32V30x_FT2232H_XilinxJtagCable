@@ -32,7 +32,7 @@ const bl_info_t g_bl_info __attribute__((section(".bl_info"), used)) = {
     .flags     = (uint8_t)(BOOTLOADER_BTN_ENABLE ? 0x01U : 0x00U),
     .app_base  = USER_FLASH_Base,
     .flash_end = USER_FLASH_END,
-    .name      = "FTLINK-BL",
+    .name      = "XLINK-BL",
 };
 
 static int is_app_valid(void)

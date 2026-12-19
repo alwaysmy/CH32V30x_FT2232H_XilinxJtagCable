@@ -11,6 +11,7 @@ _legacy_archive/
 
 # Build & Vivado intermediates
 FTDI_Sim_Workspace/App/build/
+FTDI_Sim_Workspace/App/build_*/
 FTDI_Sim_Workspace/Bootloader/build/
 FTDI_Sim_Workspace/bench/*/p/
 FTDI_Sim_Workspace/bench/*/proj/
@@ -25,6 +26,6 @@ __pycache__/
 *.log
 *.str
 
-# FTLinkStudio C# build outputs
-FTDI_Sim_Workspace/tools/FTLinkStudio/bin/
-FTDI_Sim_Workspace/tools/FTLinkStudio/obj/
+# XLinkStudio C# build outputs
+FTDI_Sim_Workspace/tools/XLinkStudio/bin/
+FTDI_Sim_Workspace/tools/XLinkStudio/obj/

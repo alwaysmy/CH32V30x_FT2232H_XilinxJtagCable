@@ -6,11 +6,11 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <AssemblyName>FTLinkStudio</AssemblyName>
-    <RootNamespace>FTLinkStudio</RootNamespace>
-    <Version>1.5.0</Version>
-    <Company>FTDI_Sim_Workspace</Company>
-    <Product>FTLink Studio</Product>
-    <Description>CH32V30x FT2232H/FT232H Native WinUSB Firmware Upgrader &amp; Pin/Build Configurator</Description>
+    <AssemblyName>XLinkStudio</AssemblyName>
+    <RootNamespace>XLinkStudio</RootNamespace>
+    <Version>1.6.0</Version>
+    <Company>XLink</Company>
+    <Product>XLink Studio</Product>
+    <Description>XLink (CH32V30x FT2232H + CMSIS-DAP v2) Native WinUSB Upgrader, Agent CLI &amp; Pin/String Configurator</Description>
   </PropertyGroup>
 </Project>

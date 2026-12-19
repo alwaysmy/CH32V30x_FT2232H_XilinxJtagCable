@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 
-namespace FTLinkStudio.Services;
+namespace XLinkStudio.Services;
 
 public sealed record FirmwareImage(
     uint BaseAddress,
