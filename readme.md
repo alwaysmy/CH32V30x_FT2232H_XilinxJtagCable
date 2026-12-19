@@ -1,96 +1,52 @@
-# 说明
+# CH32V30x FT2232H / FT232H 高速 USB-JTAG & UART 仿真器
 
-为了可以直接在Vivado中使用，这里修改了对应FT2232H的模拟，完善了对Vivado神秘操作的兼容修改。同时为了方便修改代码添加自己的功能，这里移植到WCH官方的HAL库框架上，后期将按照硬件SPI优化来设计。
+基于 **WCH CH32V305 / CH32V307** 内置 USB 2.0 High-Speed (480 Mbps) PHY 与 CherryUSB 实现的免外部 FTDI 芯片仿真方案，直接兼容官方 Windows/Linux FTDI D2XX/VCP 驱动、**Xilinx Vivado (2018.3 / 2023.1)**、**Vitis/XSDB** 及 **OpenOCD**。
 
-如果想要模拟其他的FTDI设备，参考Firmware内的开发说明。
+> **当前主线工程目录**：[`FTDI_Sim_Workspace/`](./FTDI_Sim_Workspace/)（当前版本 **v1.5.0**）
 
-# 功能和说明
+## 核心特性
 
-1. 主要功能：模拟被Vivado编程过的FT2232H/FT232H/FT4232H设备，作为Xilinx FPGA的调试器。
-2. 提供IAP功能：便于集成在FPGA单板上时候，不使用额外的下载器可以更新MCU程序。目前使用官方IAP上位机，需要安装官方驱动（安装WCH开发工具的时候自动会安装）。按下PA8按键，跳转IAP的时候设备管理器会出现USB Module字样设备。这样修改之后，使用SWD直接下载APP需要在工程设置中Download选项中地址改成对用的APP地址，这里使用0x08005000。
-3. 另外，使用跳转Bootloader功能，可以在想使用外部调试器的时候避免冲突。。。
-4.  使用官方IAP上位机的时候，他有BUG,长路径无法识别，把固件复制到桌面就行，目前没打算做兼容他的进入IAP的功能，在APP中点进入IAP无效，在APP中只能按键跳转IAP。他这个IAP上位机又丑又有BUG还要装驱动,后面会换掉的。
-5. 官方IAP的程序（后面也叫Bootloader) ,设计他是会在USB模式下会自动检测指定位置是否为默认擦除后数据，不是就直接跳转APP，但是CH32V305GBU6不支持全片擦除，所以这里如果下错了程序他就会变砖，需要重新下载Bootloader, ~~所以我去掉了这个功能，进入IAP之后必须经过USB烧录后会跳转到APP~~，改成了上电（进入IAP的时候）按住按钮就不会跳转到APP，然后正好从APP要更新程序的时候需要按下按钮，其实来不及释放，就是按住了，这里就不会又跳回去了，合理吧。凑合用，后面看看配合APP程序写个专用校验字段还是咋用。官方USB下载Flash有出错的概率。后面不用他的程序了，草，官方USB库根本看不懂。
-6. TODO: 提供一个工程模板，保留FT232H设备模拟的功能同时，直接在单片机上编程，便于保留调试FPGA功能的同时可以使用MCU来替代简单的软核工作。例程为启用SPI主机读写FPGA。
+- **Channel A (`MI_00`) — 36 MHz 硬件 SPI1+DMA JTAG MPSSE**：
+  - 支持超长 64 KB MPSSE 指令跨 512 B USB OUT 包零拷贝流式进入 SPI1 DMA + 2×512 B Ping-Pong 双缓冲。
+  - 在 `HelloFPGA-7020` (`xc7z020clg484-2`) 实测 4.05 MB `.bit` 烧录最快 **1.101 s (~29.40 Mbps)**，较纯 GPIO Bit-Bang 提速 **12.9×**；Vivado ILA / VIO / XSDB ARM DAP 全通过。
+  - 完整支持 FT2232H Channel A 全部 **12 路扩展 MPSSE GPIO (`ADBUS4~7` + `ACBUS0~7`)** 独立宏定义配置（含目标板 `nRST` / `VREF_DET` 映射）。
+- **Channel B (`MI_01`) — 6 Mbps 双向 DMA 高速串口**：
+  - USART2 双向 DMA + 硬件错误 (`ORE/PE/FE/NE`) FTDI Line Status 上报，实测 **6 Mbps 连续 10 分钟（357.29 MB）0 误码**。
+- **USB 双速回退 & 复合扩展接口 (`MI_02`)**：
+  - 完整支持 USB High-Speed (480 Mbps, 512 B MPS) 与 Full-Speed (12 Mbps, 64 B MPS) 动态回退。
+  - 支持通过 `FTDI_EXTRA_INTF=HID|WINUSB` 在 `MI_02` 追加免驱自定义 HID (CMSIS-DAP v1) 或 WinUSB (MS OS 2.0 / CMSIS-DAP v2) 接口，与 FTDI 双通道零冲突共存。
+  - 已在 `App/User/board_cfg.h` 预留 **CMSIS-DAP SWD-on-SPI2** 硬件加速引脚（`PB13=SWCLK`, `PB15=SWDIO`, `PB14=SWDIO_IN`, `PB12=SWD_nRST`）。
+- **Bootloader V2.1.0 免驱 WinUSB IAP + 双重防变砖护卫**：
+  - 采用全新 PID **`4348:55E1`** 与 MS OS 1.0 WCID 自动绑定 Windows 原生 `WINUSB.SYS`（彻底告别 CH375 驱动与旧版 `WCHIAPToolCLI.exe`）。
+  - 内置 12.8 s IWDG 看门狗（装甲 A）与 `BKP_DR1/DR2` 一次性试启动 + 3 次崩溃自动回退（装甲 B），刷写中断或坏固件永不变砖。
+  - 支持基于 CH32 96-bit 硬件 UID 自动派生唯一 USB/EEPROM 序列号（自动重算 CRC16），多台同插 Windows 零冲突。
+- **C# 高分屏上位机 `FTLinkStudio` (`FTDI_Sim_Workspace/tools/FTLinkStudio/`)**：
+  - `.NET 9` WPF + `PerMonitorV2` High-DPI，内置原生 C# WinUSB IAP 源码，支持一键 D2XX 软触发升级、版本诊断、无头 CLI，以及可视化 **12 路引脚与 CMake 编译配置生成器**（自动检测引脚冲突并生成 `board_cfg.h` / `build_options.cmake`）。
 
-# 硬件兼容性
+## 硬件兼容性
 
-见Hardware内说明，这里测试于这个项目中的板载单片机[alwaysmy/Artix-7_GTP_USB3_WCH_MCU](https://github.com/alwaysmy/Artix-7_GTP_USB3_WCH_MCU)
+实测平台：
+- `PMODMaster_CH32V30x_20260405` (`CH32V307RCT6`) + `HelloFPGA-7020` (`xc7z020clg484-2`)
+- 板载 CH32V305 平台：[alwaysmy/Artix-7_GTP_USB3_WCH_MCU](https://github.com/alwaysmy/Artix-7_GTP_USB3_WCH_MCU)
 
-![image-20251008003302689](./readme_att/image-20251008003302689.png)
+![Hardware Reference](./readme_att/image-20251008003302689.png)
 
-# 功能兼容性
+## 快速开始
 
-Windows10: vivado 2018.3 vivado 2023.1中测试，下载比特流、烧录Flash、ILA\VIO使用测试通过。
+```powershell
+# 1. 构建 App 固件（默认 FT2232H, USB HS, 144 MHz, SPI1+DMA, UID 序列号）
+cd FTDI_Sim_Workspace
+cmake -S App -B App/build -G Ninja
+cmake --build App/build -j 8
 
-注：VIO能用，但是大部分时候有点慢，有时候下面会报错没获取到状态，但是能用。。。(在Vivado2018.3.1中测试)
+# 2. 构建并启动 C# 上位机 FTLinkStudio
+dotnet build tools/FTLinkStudio/FTLinkStudio.csproj -c Release
+.\tools\FTLinkStudio\bin\Release\net9.0-windows\FTLinkStudio.exe
+```
 
-~~这里模拟的EEPROM为93C46, 查阅到有博客说在Windows下Vivado识别没有问题，Linux下则不行，模拟为93C56则都可以兼容，代码中提供了内容，去掉注释即可。也可以按照后面修改自行修改。~~
+## 文档导航
 
-已经改成了模拟FT232H下的93C56,但是FT2232H下的93C56我没读，所以有需要的话建议读一个。
-
-通过Zadig替换为WinUSB的驱动之后，OpenOCD可以下载比特流。
-
-# 厂商兼容性
-
-其他厂商兼容性见致谢中参考项目内说明，我没有测过，不确定我的改动会不会导致出现问题。
-
-易灵思目前官方工具不支持，连不上，还没看出来哪里不对，后面修。
-
-# 如何修改
-
-## 切换设备
-
-部分工具使用不同的INTERFACE来执行下载，所以可能有切换的需求，在ftdi_dev_cfg.h中按照宏定义切换即可。这里FT4232H没有测试过，相应的我没有读取过FT4232H对应的EEPROM，如有需要自己用FT_Prog读取一下。
-
-## 引脚
-
-在MountRiver Studio II中打开ftdi.h，修改引脚对应的宏定义即可，现在的代码只允许TMS和其他三个IO不在一个GPIO端口上，TCK TDI TDO必须在一个GPIO端口上，可以改但是会变慢一点，感觉没啥必要就算了。
-
-代码中预设了两组引脚，一组是SPI2所在IO,一组是SPI3所在IO,后者兼容CH347的JTAG引脚，串口Debug TX为UART3，通过宏定义切换即可。
-
-## 调试
-
-代码开启了SDI Printf, 如果需要使用需要在下载选项中勾选SDI Printf. 这里所有的打印关闭,如果需要，在MAIN.H和usb_config.h中编辑宏定义打开调试打印。
-
-## 线缆名称
-
-对于USB字符串描述符中的设备显示名称，自行修改即可。对于EEPROM中的内容，部分字符会在Vivado中显示，凭个人爱好可以直接修改，但有些固定字符不能动，具体见开发说明文档，但是最方便的是通过vivado 2022.1之后版本对一个真实的ftdi设备使用program_ftdi编程后，使用FT_Prog读取EEPROM内容后复制粘贴到代码中。
-
-## 去掉IAP功能或修改Bootloader占用Flash大小
-
-虽然我感觉没必要去掉，也许是由于程序放不下。
-
-修改LD文件中的``FLASH (rx) : ORIGIN = 0x00005000, LENGTH = 108K`` 起始地址到0，LENGTH可以依然修改为128K，也可以不动----如果够用的话。修改后清除编译重新编译。
-
-MounRiver IDE中工程选项的Download地址从0x08005000改回0x08000000
-
-修改同理。
-
-# Buglist和完善
-
-之前遇到过Vivado中，烧录Flash之后，弹出Boot From Configuration Memory Device错误，但是新的代码没遇到过了。。。后来也没遇到过，作为记录。而且实际上不影响使用。
-
-Vivado中VIO有时候会在Tcl Console中报错，但是不影响使用，功能正常。
-
-对于易灵思Efinity Programmer：对于FT2232H，易灵思使用Interface1,这里没有实现，可以自行复制粘贴实现，或者替换实现为FT232H,只有一个通道所以不存在这个问题,代码中已经实现了模拟为FT232H，好像易灵思有个配置文件也可以修改使用的通道，我还没试过。。
-
-后期完善代码，部分字节发送的IO操作。
-
-我的板子上引出了一个IO作为按键，方便按键之后把IO都设置为输入，OK现在这个按键作为Bootloader跳转按键了，也算是实现这个功能了。这样可以使用外部调试器。
-
-目前IAP使用WCH官方程序，有出错概率（试过了，下载很快，极大概率出错，出错和正常五五开，就问你快不快吧），即使他不出错，如果你下错程序，一样会变砖。不过好在我给你提供了一个上电按住就会进入Bootloader的功能，重新下载一次就好了。后面不再使用他的上位机。
-
-# 致谢
-
-本项目参考于[GitHub - tpunix/FT-LINK: FT2232D emulator](https://github.com/tpunix/FT-LINK?tab=readme-ov-file) 以及 [GitHub - sipeed/RV-Debugger-BL702](https://github.com/sipeed/RV-Debugger-BL702)，
-
-原项目已经完成了大部分工作，给了我很大启发，这里表示感谢。
-
-# 修改记录
-
-1、2025.x.x  ： 可用版本
-
-2、2025.12.4 ：添加IAP跳转，使用官方IAP上位机（需要安装WCH的驱动）
-
-3、2026.8.27 ：归档整理。项目主线确定为DIDE自有协议方案（1_Fw/成功修改的/）；FTDI模拟线整体封存：调试工作树/历史迭代/早期基线移入1_Fw/99_Archive/（含归档索引README），FTDI主线仓库CH32V30x_JtagCable冻结于1f7dca3并保留全部开发文档。bug溯源与审查记录见开发文档/FTDI兼容固件独立代码审查_确认Bug清单_2026-08-27.md
+- 构建与全部编译选项说明：[`FTDI_Sim_Workspace/README.md`](./FTDI_Sim_Workspace/README.md)
+- 架构与协议设计文档：[`FTDI_Sim_Workspace/docs/DESIGN.md`](./FTDI_Sim_Workspace/docs/DESIGN.md)
+- 硬件实测与性能基准报告：[`FTDI_Sim_Workspace/docs/TEST_REPORT.md`](./FTDI_Sim_Workspace/docs/TEST_REPORT.md)
+- 版本更新日志：[`FTDI_Sim_Workspace/CHANGELOG.md`](./FTDI_Sim_Workspace/CHANGELOG.md)

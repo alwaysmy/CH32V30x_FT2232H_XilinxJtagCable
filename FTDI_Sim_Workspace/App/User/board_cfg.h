@@ -60,6 +60,141 @@
 #endif
 
 /* ============================================================================
+ * 6. FT2232H Channel A 完整 12 路扩展 MPSSE GPIO (ADBUS4~7 + ACBUS0~7)
+ *    - 默认全部关闭 (未启用引脚自动回退影子寄存器 + Vivado 兼容掩码)
+ *    - 可通过 FTLinkStudio 引脚配置器一键生成本文件，或手动修改宏开关
+ * ============================================================================ */
+#ifndef MPSSE_ADBUS4_ENABLE
+#define MPSSE_ADBUS4_ENABLE     TARGET_NRST_ENABLE
+#define MPSSE_ADBUS4_RCC        TARGET_NRST_GPIO_RCC
+#define MPSSE_ADBUS4_PORT       TARGET_NRST_GPIO_PORT
+#define MPSSE_ADBUS4_PIN        TARGET_NRST_GPIO_PIN
+#define MPSSE_ADBUS4_OPEN_DRAIN 1
+#define MPSSE_ADBUS4_IN_MODE    GPIO_Mode_IPU
+#endif
+
+#ifndef MPSSE_ADBUS5_ENABLE
+#define MPSSE_ADBUS5_ENABLE     0
+#define MPSSE_ADBUS5_RCC        RCC_APB2Periph_GPIOB
+#define MPSSE_ADBUS5_PORT       GPIOB
+#define MPSSE_ADBUS5_PIN        GPIO_Pin_5
+#define MPSSE_ADBUS5_OPEN_DRAIN 0
+#define MPSSE_ADBUS5_IN_MODE    GPIO_Mode_IPU
+#endif
+
+#ifndef MPSSE_ADBUS6_ENABLE
+#define MPSSE_ADBUS6_ENABLE     0
+#define MPSSE_ADBUS6_RCC        RCC_APB2Periph_GPIOB
+#define MPSSE_ADBUS6_PORT       GPIOB
+#define MPSSE_ADBUS6_PIN        GPIO_Pin_8
+#define MPSSE_ADBUS6_OPEN_DRAIN 0
+#define MPSSE_ADBUS6_IN_MODE    GPIO_Mode_IPU
+#endif
+
+#ifndef MPSSE_ADBUS7_ENABLE
+#define MPSSE_ADBUS7_ENABLE     TARGET_VREF_ENABLE
+#define MPSSE_ADBUS7_RCC        TARGET_VREF_GPIO_RCC
+#define MPSSE_ADBUS7_PORT       TARGET_VREF_GPIO_PORT
+#define MPSSE_ADBUS7_PIN        TARGET_VREF_GPIO_PIN
+#define MPSSE_ADBUS7_OPEN_DRAIN 0
+#define MPSSE_ADBUS7_IN_MODE    GPIO_Mode_IPD
+#define MPSSE_ADBUS7_INPUT_ONLY TARGET_VREF_ENABLE
+#endif
+
+#ifndef MPSSE_ACBUS0_ENABLE
+#define MPSSE_ACBUS0_ENABLE     0
+#define MPSSE_ACBUS0_RCC        RCC_APB2Periph_GPIOC
+#define MPSSE_ACBUS0_PORT       GPIOC
+#define MPSSE_ACBUS0_PIN        GPIO_Pin_0
+#define MPSSE_ACBUS0_OPEN_DRAIN 0
+#define MPSSE_ACBUS0_IN_MODE    GPIO_Mode_IPU
+#endif
+
+#ifndef MPSSE_ACBUS1_ENABLE
+#define MPSSE_ACBUS1_ENABLE     0
+#define MPSSE_ACBUS1_RCC        RCC_APB2Periph_GPIOC
+#define MPSSE_ACBUS1_PORT       GPIOC
+#define MPSSE_ACBUS1_PIN        GPIO_Pin_1
+#define MPSSE_ACBUS1_OPEN_DRAIN 0
+#define MPSSE_ACBUS1_IN_MODE    GPIO_Mode_IPU
+#endif
+
+#ifndef MPSSE_ACBUS2_ENABLE
+#define MPSSE_ACBUS2_ENABLE     0
+#define MPSSE_ACBUS2_RCC        RCC_APB2Periph_GPIOC
+#define MPSSE_ACBUS2_PORT       GPIOC
+#define MPSSE_ACBUS2_PIN        GPIO_Pin_2
+#define MPSSE_ACBUS2_OPEN_DRAIN 0
+#define MPSSE_ACBUS2_IN_MODE    GPIO_Mode_IPU
+#endif
+
+#ifndef MPSSE_ACBUS3_ENABLE
+#define MPSSE_ACBUS3_ENABLE     0
+#define MPSSE_ACBUS3_RCC        RCC_APB2Periph_GPIOC
+#define MPSSE_ACBUS3_PORT       GPIOC
+#define MPSSE_ACBUS3_PIN        GPIO_Pin_3
+#define MPSSE_ACBUS3_OPEN_DRAIN 0
+#define MPSSE_ACBUS3_IN_MODE    GPIO_Mode_IPU
+#endif
+
+#ifndef MPSSE_ACBUS4_ENABLE
+#define MPSSE_ACBUS4_ENABLE     0
+#define MPSSE_ACBUS4_RCC        RCC_APB2Periph_GPIOC
+#define MPSSE_ACBUS4_PORT       GPIOC
+#define MPSSE_ACBUS4_PIN        GPIO_Pin_4
+#define MPSSE_ACBUS4_OPEN_DRAIN 0
+#define MPSSE_ACBUS4_IN_MODE    GPIO_Mode_IPU
+#endif
+
+#ifndef MPSSE_ACBUS5_ENABLE
+#define MPSSE_ACBUS5_ENABLE     0
+#define MPSSE_ACBUS5_RCC        RCC_APB2Periph_GPIOC
+#define MPSSE_ACBUS5_PORT       GPIOC
+#define MPSSE_ACBUS5_PIN        GPIO_Pin_5
+#define MPSSE_ACBUS5_OPEN_DRAIN 0
+#define MPSSE_ACBUS5_IN_MODE    GPIO_Mode_IPU
+#endif
+
+#ifndef MPSSE_ACBUS6_ENABLE
+#define MPSSE_ACBUS6_ENABLE     0
+#define MPSSE_ACBUS6_RCC        RCC_APB2Periph_GPIOC
+#define MPSSE_ACBUS6_PORT       GPIOC
+#define MPSSE_ACBUS6_PIN        GPIO_Pin_6
+#define MPSSE_ACBUS6_OPEN_DRAIN 0
+#define MPSSE_ACBUS6_IN_MODE    GPIO_Mode_IPU
+#endif
+
+#ifndef MPSSE_ACBUS7_ENABLE
+#define MPSSE_ACBUS7_ENABLE     0
+#define MPSSE_ACBUS7_RCC        RCC_APB2Periph_GPIOC
+#define MPSSE_ACBUS7_PORT       GPIOC
+#define MPSSE_ACBUS7_PIN        GPIO_Pin_7
+#define MPSSE_ACBUS7_OPEN_DRAIN 0
+#define MPSSE_ACBUS7_IN_MODE    GPIO_Mode_IPU
+#endif
+
+/* ============================================================================
+ * 7. CMSIS-DAP SWD 硬件 SPI2 加速预留引脚 (与 SPI1 JTAG / USART2 零冲突)
+ *    - SWCLK  : PB13 (SPI2_SCK)
+ *    - SWDIO  : PB15 (SPI2_MOSI, 单线双向 Half-Duplex 或串 470R 接 PB14)
+ *    - SWDIO_I: PB14 (SPI2_MISO, 可选双线零切换加速)
+ *    - nRST   : PB12 (开漏复位输出)
+ * ============================================================================ */
+#ifndef SWD_SPI_PERIPH
+#define SWD_SPI_PERIPH         SPI2
+#define SWD_SPI_RCC            RCC_APB1Periph_SPI2
+#define SWD_GPIO_RCC           RCC_APB2Periph_GPIOB
+#define SWD_CLK_PORT           GPIOB
+#define SWD_CLK_PIN            GPIO_Pin_13
+#define SWD_DIO_PORT           GPIOB
+#define SWD_DIO_PIN            GPIO_Pin_15
+#define SWD_DIO_IN_PORT        GPIOB
+#define SWD_DIO_IN_PIN         GPIO_Pin_14
+#define SWD_NRST_PORT          GPIOB
+#define SWD_NRST_PIN           GPIO_Pin_12
+#endif
+
+/* ============================================================================
  * Bootloader V2.0 共享元数据与防变砖备份寄存器协议
  * ============================================================================ */
 #define BL_INFO_ADDR           0x08004FC0U

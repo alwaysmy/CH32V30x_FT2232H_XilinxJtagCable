@@ -45,23 +45,34 @@ cmake --build App/build -j 8
 | `TARGET_NRST_ENABLE` | `App/build_options.cmake` | `OFF` / `ON` | `OFF` | 启用目标板硬件复位输出 `nRST`（默认 `PB0`，映射至 MPSSE `ADBUS4`，可在 `App/User/board_cfg.h` 修改引脚） |
 | `TARGET_VREF_ENABLE` | `App/build_options.cmake` | `OFF` / `ON` | `OFF` | 启用目标板供电状态监测 `VREF_DET`（默认 `PB1`，映射至 MPSSE `ADBUS7`，可在 `App/User/board_cfg.h` 修改引脚） |
 
-### 独立固件升级上位机 (`tools/ftlink_upgrader.py`)
+### 独立固件升级与引脚配置上位机 (`tools/FTLinkStudio/`)
 
-支持免拆机、免换驱动（直接通过系统原生 FTDI D2XX 触发 Bootloader V2.0 并调用 WCH IAP 刷写 `.hex`/`.bin`）：
+基于 **C# WPF (`net9.0-windows`, PerMonitorV2 High-DPI)** 编写，**内置原生 C# WinUSB IAP 源码**（直接操作 `winusb.dll` + `ftd2xx.dll`，**彻底告别 `WCHIAPToolCLI.exe` 与 CH375 驱动**）：
+- **Tab 1 — 固件升级与诊断**：支持 D2XX 带内 `0xF0` 版本查询与 Bootloader 软触发、Bootloader V2.1.0 (`VID=0x4348, PID=0x55E1`, MS OS 1.0 WCID 自动绑定系统 `WINUSB`) 免驱擦写/全片校验/自动重启闭环。
+- **Tab 2 — 引脚与编译配置生成器**：可视化配置 LED、Bootloader 按键、FT2232H Channel A 全部 **12 路扩展 MPSSE GPIO (`ADBUS4~7` + `ACBUS0~7`)** 及 `build_options.cmake` 选项，自动检测与 JTAG/UART/USB/SWD 的引脚冲突并一键生成 `App/User/board_cfg.h` 与 `App/build_options.cmake`。
 
 ```powershell
-# 列出所有 FTDI 设备及 FTLINK 序列号
-python tools/ftlink_upgrader.py --list
+# 构建 FTLinkStudio (需 .NET 9 SDK)
+dotnet build tools/FTLinkStudio/FTLinkStudio.csproj -c Release
 
-# 查询 App / Bootloader 版本与当前编译标志
-python tools/ftlink_upgrader.py --info
+# 启动高分屏图形界面
+.\tools\FTLinkStudio\bin\Release\net9.0-windows\FTLinkStudio.exe
 
-# 一键触发 Bootloader 并通过 USB IAP 升级固件（无需 WCH-Link）
-python tools/ftlink_upgrader.py --flash App/build/CH32V30x_JtagCable.hex
-
-# 启动图形界面（Tkinter）
-python tools/ftlink_upgrader.py --gui
+# 无头 CLI 模式（便于脚本自动化）
+$exe = ".\tools\FTLinkStudio\bin\Release\net9.0-windows\FTLinkStudio.exe"
+& $exe --list | Out-Host
+& $exe --info | Out-Host
+& $exe --flash App/build/CH32V30x_JtagCable.hex | Out-Host
 ```
+
+### 扩展 MPSSE GPIO 与 CMSIS-DAP SWD (SPI2) 预留引脚
+
+- **Channel A 12 路扩展 MPSSE GPIO (`ADBUS4~7` via `0x80/0x81`, `ACBUS0~7` via `0x82/0x83`)**：全部通过 `App/User/board_cfg.h` 中的 `MPSSE_ADBUS4..7_*` / `MPSSE_ACBUS0..7_*` 宏独立开关与映射（默认关闭并回退影子寄存器 + Vivado 兼容掩码；可用 `FTLinkStudio` 图形化配置）。
+- **预留 CMSIS-DAP SWD (硬件 SPI2 加速，与 SPI1 JTAG `PA4~7` & USART2 `PA2~3` 零冲突)**：
+  - `SWCLK` -> `PB13` (`SPI2_SCK`)
+  - `SWDIO` -> `PB15` (`SPI2_MOSI`)
+  - `SWDIO_IN` -> `PB14` (`SPI2_MISO`，可选串接 470Ω 实现双线零切换高速 SWD)
+  - `SWD_nRST` -> `PB12`（开漏目标复位）
 
 **常用 `-D` 覆盖示例**：
 

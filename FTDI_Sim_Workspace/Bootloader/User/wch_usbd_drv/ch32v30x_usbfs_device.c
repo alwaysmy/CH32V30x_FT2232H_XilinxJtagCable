@@ -40,9 +40,9 @@ volatile UINT8 SetupReqCode;
 volatile UINT16 SetupReqLen;
 
 /******************************************************************************/
-/* Device Descriptor */
-const UINT8 MyDevDescrHD[] = { 0x12, 0x01, 0x10, 0x01, 0xFF, 0x80, 0x55,
-        DevEP0SIZE, 0x48, 0x43, 0xe0, 0x55,  //USB MODULE
+/* Device Descriptor (VID=0x4348, PID=0x55E1 — WinUSB IAP, no CH375) */
+const UINT8 MyDevDescrHD[] = { 0x12, 0x01, 0x00, 0x02, 0xFF, 0x80, 0x55,
+        DevEP0SIZE, 0x48, 0x43, 0xe1, 0x55,
         (u8) Version_Num, (u8) (Version_Num >> 8),
         0x00, 0x00, 0x00, 0x01 };
 
@@ -50,6 +50,39 @@ const UINT8 MyDevDescrHD[] = { 0x12, 0x01, 0x10, 0x01, 0xFF, 0x80, 0x55,
 const UINT8 MyCfgDescrHD[] = { 0x09, 0x02, 0x20, 0x00, 0x01, 0x01, 0x00, 0x80,
         0x32, 0x09, 0x04, 0x00, 0x00, 0x02, 0xFF, 0x80, 0x55, 0x00, 0x07, 0x05,
         0x82, 0x02, 0x40, 0x00, 0x00, 0x07, 0x05, 0x02, 0x02, 0x40, 0x00, 0x00 };
+
+/* WinUSB WCID (MS OS 1.0) descriptors for USBFS */
+static const UINT8 MyOSStringDescFS[] = {
+    0x12, 0x03,
+    'M',0x00,'S',0x00,'F',0x00,'T',0x00,'1',0x00,'0',0x00,'0',0x00,
+    0x01, 0x00
+};
+
+static const UINT8 MyWinUSB_CompatID_FS[] = {
+    0x28, 0x00, 0x00, 0x00, 0x00, 0x01, 0x04, 0x00, 0x01,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x01,
+    'W','I','N','U','S','B',0x00,0x00,
+    0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+    0x00,0x00,0x00,0x00,0x00,0x00
+};
+
+static const UINT8 MyWinUSB_Properties_FS[] = {
+    0x8C,0x00,0x00,0x00, 0x00,0x01, 0x05,0x00, 0x01,0x00,
+    0x82,0x00,0x00,0x00, 0x01,0x00,0x00,0x00, 0x28,0x00,
+    'D',0x00,'e',0x00,'v',0x00,'i',0x00,'c',0x00,'e',0x00,
+    'I',0x00,'n',0x00,'t',0x00,'e',0x00,'r',0x00,'f',0x00,
+    'a',0x00,'c',0x00,'e',0x00,'G',0x00,'U',0x00,'I',0x00,
+    'D',0x00,0x00,0x00,
+    0x4E,0x00,
+    '{',0x00,'F',0x00,'7',0x00,'1',0x00,'0',0x00,'B',0x00,
+    '0',0x00,'0',0x00,'7',0x00,'-',0x00,'4',0x00,'3',0x00,
+    '4',0x00,'8',0x00,'-',0x00,'5',0x00,'5',0x00,'E',0x00,
+    '1',0x00,'-',0x00,'9',0x00,'A',0x00,'2',0x00,'B',0x00,
+    '-',0x00,'1',0x00,'C',0x00,'3',0x00,'D',0x00,'5',0x00,
+    'E',0x00,'7',0x00,'F',0x00,'9',0x00,'0',0x00,'1',0x00,
+    '2',0x00,'}',0x00,0x00,0x00
+};
 
 void USBFS_IRQHandler(void) __attribute__((interrupt("WCH-Interrupt-fast")));
 
@@ -162,6 +195,17 @@ void USBFS_IRQHandler(void) {
                     != USB_REQ_TYP_STANDARD) {
                 if ( pSetupReqPakHD->bRequestType & 0x40) {
                     switch ( pSetupReqPakHD->bRequest) {
+                    case 0x01: /* bMS_VendorCode — WinUSB WCID */
+                        if (pSetupReqPakHD->wIndex == 0x0004) {
+                            pDescr = MyWinUSB_CompatID_FS;
+                            len = sizeof(MyWinUSB_CompatID_FS);
+                        } else if (pSetupReqPakHD->wIndex == 0x0005) {
+                            pDescr = MyWinUSB_Properties_FS;
+                            len = sizeof(MyWinUSB_Properties_FS);
+                        } else {
+                            errflag = 0xFF;
+                        }
+                        break;
                     default:
                         errflag = 0xFF;
                         break;
@@ -190,8 +234,8 @@ void USBFS_IRQHandler(void) {
                     if (SetupReqLen > len) {
                         SetupReqLen = len;
                     }
-                    len = (USBFS_Dev_SetupReqLen >= DevEP0SIZE) ?
-                            DevEP0SIZE : USBFS_Dev_SetupReqLen;
+                    len = (SetupReqLen >= DevEP0SIZE) ?
+                            DevEP0SIZE : SetupReqLen;
                     memcpy(EP0_DatabufHD, pDescr, len);
                     pDescr += len;
                 }
@@ -225,6 +269,11 @@ void USBFS_IRQHandler(void) {
 
                         case 3:
 
+                            break;
+
+                        case 0xEE:
+                            pDescr = MyOSStringDescFS;
+                            len = sizeof(MyOSStringDescFS);
                             break;
 
                         default:
@@ -428,6 +477,7 @@ void USBFS_IRQHandler(void) {
             case USBFS_UIS_TOKEN_IN:
                 switch (SetupReqCode) {
                 case USB_GET_DESCRIPTOR:
+                case 0x01: /* WCID vendor request — multi-packet continuation */
                     len = SetupReqLen >= DevEP0SIZE ? DevEP0SIZE : SetupReqLen;
                     memcpy( pEP0_DataBuf, pDescr, len);
                     SetupReqLen -= len;
@@ -542,8 +592,11 @@ void DevEP2_OUT_Deal(UINT8 l) {
     UINT8 s ,EP2_Tx_Cnt;
     memcpy(EP2_Rx_Buffer, pEP2_OUT_DataBuf, l);
     s = RecData_Deal();
-    if (s != ERR_End) {
-        EP2_Tx_Buffer[0] = 0x00;
+    if (s == ERR_INFO) {
+        memcpy(pEP2_IN_DataBuf, &g_bl_info, sizeof(g_bl_info));
+        DevEP2_IN_Deal(sizeof(g_bl_info));
+    } else if (s != ERR_End) {
+        pEP2_IN_DataBuf[0] = 0x00;
         if (s == ERR_ERROR)
             pEP2_IN_DataBuf[1] = 0x01;
         else

@@ -1,8 +1,8 @@
 # CH32V30x FT2232H / FT232H USB-JTAG & UART 仿真器设计文档
 
-> **版本**: v1.2 (2026-12-19)  
+> **版本**: v1.5 (2026-12-19)  
 > **目标平台**: WCH CH32V305 / CH32V307 (RISC-V32IMACF, 144 MHz, 内置 USBHS 480 Mbps PHY + 32 KB SRAM)  
-> **参考硬件**: `PMODMaster_CH32V30x_20260405` (CH32V307RCT6, 外部 8 MHz 晶振, USB SN `2026040501`)
+> **参考硬件**: `PMODMaster_CH32V30x_20260405` (CH32V307RCT6, 外部 8 MHz 晶振, UID 派生唯一序列号 `1549C1A`/`1549C1B`)
 
 ---
 
@@ -159,3 +159,9 @@ CH32V307 默认主频 144 MHz 且 `SetSysClockTo144_HSE()` 将 APB1 (PCLK1) 配�
 | **P1** | `ftdi_mpsse.c:525` | SPI1 Mode-0 突发结束后将 TCK 停在低电平，若直接切 Mode-1 Bit-Bang (`0x2C`/`0x24`) 需保证空闲极性 | **按规范保持**：FTDI AN108 要求上位机切 Mode-1 前先通过 `0x80` 设置 TCK 空闲高电平，避免固件擅自插入额外时钟沿 |
 | **P1** | `Bootloader/User/main.c:160` | Bootloader 主循环按键或 `End_Flag` 跳转前未复检 `USER_FLASH_Base` 固件有效性 | **已修复 (v1.2.1)**：抽取 `is_app_valid()` 在启动与主循环跳转前统一校验 |
 | **P2** | `usbd_ftdi.c:673`, `cdc_uart.c`, `Bootloader/User/main.c:73-75` | `SIO_SET_LATENCY_TIMER` 未钳位 `0`；`cdc_uart_purge()` 未释放暂停的 OUT 端点；`IAP_2_APP()` 先关 USBFS 时钟再关 NVIC | **已修复 (v1.2.1)**：延迟定时器钳位 `>=1 ms`、`purge_tx` 同步恢复 OUT 接收、`IAP_2_APP()` 先关 NVIC 并清 pending 再关外设时钟 |
+
+## 8. v1.5 扩展架构：12 路 MPSSE GPIO、WinUSB Bootloader V2.1.0 与 SWD-on-SPI2 预留
+
+- **12 路 Channel A 扩展 MPSSE GPIO (`board_cfg.h` + `ftdi_mpsse.c`)**：在 Channel B 占用 USART2 串口的同时，Channel A 完整开放 `ADBUS4~7` (`0x80/0x81`) 与 `ACBUS0~7` (`0x82/0x83`) 共 12 路扩展 IO，均可通过独立宏配置端口/引脚/推挽或开漏/上拉或下拉；未启用引脚自动回退至影子寄存器与 Vivado 兼容掩码。
+- **Bootloader V2.1.0 免驱 WinUSB (`VID=0x4348, PID=0x55E1`)**：在 USBHS 与 USBFS 驱动中集成 MS OS 1.0 WCID 描述符（`0xEE` `"MSFT100"`, `CompatID="WINUSB"`, `DeviceInterfaceGUID="{F710B007-4348-55E1-9A2B-1C3D5E7F9012}"`），避开旧 `0x55E0` 的 CH375 驱动；配套 C# WPF 高分屏工具 `tools/FTLinkStudio/` 内置原生 WinUSB IAP 源码与可视化引脚/CMake 代码生成器。
+- **CMSIS-DAP SWD-on-SPI2 硬件加速预留**：`board_cfg.h` 预留 `SPI2`（`PB13=SWCLK`、`PB15=SWDIO`、`PB14=SWDIO_IN`、`PB12=SWD_nRST`），与 SPI1 JTAG (`PA4~7`)、USART2 (`PA2~3`) 及 USBHS (`PB6/PB7`) 零冲突，供下一阶段直接挂载 CMSIS-DAP。

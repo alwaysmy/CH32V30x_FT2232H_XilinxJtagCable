@@ -2,6 +2,22 @@
 
 All notable changes to `FTDI_Sim_Workspace` (CH32V30x FT2232H/FT232H USB-JTAG & UART Emulator) are documented in this file.
 
+## [v1.5.0] - 2026-12-19
+
+### Added
+- **Bootloader V2.1.0 免驱 WinUSB 切换 (`4348:55E1`)** (`Bootloader/`):
+  - 变更 USB PID 为 `0x55E1`（彻底避开旧 `0x55E0` 的 CH375 驱动绑定），新增 MS OS 1.0 WCID 描述符（`0xEE` `"MSFT100"`、`CompatID = "WINUSB"`、自定义 `DeviceInterfaceGUID`），Windows 10/11 插入即自动免驱加载系统 `WINUSB.SYS`。
+- **全新 C# WPF 高分屏上位机 `FTLinkStudio`** (`tools/FTLinkStudio/`):
+  - 替代旧版 Tkinter 脚本（已移除 `tools/ftlink_upgrader.py`），支持 Windows `PerMonitorV2` High-DPI。
+  - **内置原生 C# WinUSB IAP 源码**（`WinUsbIap.cs` + `HexParser.cs` + `D2xxNative.cs`），完全去除外部 `WCHIAPToolCLI.exe` 与 CH375 驱动依赖，同时支持图形界面与 `--list`/`--info`/`--bl-info`/`--flash` 无头 CLI 模式。
+  - **内置引脚与编译配置生成器**（`CodeGenerator.cs`）：可视化配置 LED、Bootloader 按键、12 路 MPSSE GPIO、CMake 选项，实时检测引脚冲突并一键生成 `App/User/board_cfg.h` 与 `App/build_options.cmake`。
+- **完整 12 路 FT2232H Channel A 扩展 MPSSE GPIO 支持** (`App/User/board_cfg.h`, `ftdi_mpsse.c`):
+  - 为 `ADBUS4~7` (`0x80`/`0x81`) 与 `ACBUS0~7` (`0x82`/`0x83`) 全部 12 路引脚建立独立宏配置（端口、引脚、推挽/开漏、输入上拉/下拉/浮空），未启用引脚自动保持影子寄存器与 Vivado 兼容掩码。
+- **CMSIS-DAP SWD-on-SPI2 硬件加速引脚预留** (`App/User/board_cfg.h`): 预留 `SPI2`（`PB13=SWCLK`, `PB15=SWDIO`, `PB14=SWDIO_IN`, `PB12=SWD_nRST`），与 SPI1 JTAG (`PA4~7`) 及 USART2 (`PA2~3`) 完全零冲突。
+
+### Updated
+- 全面更新仓库根目录 `../readme.md`、`FTDI_Sim_Workspace/README.md`、`docs/DESIGN.md` 与 `docs/TEST_REPORT.md`。
+
 ## [v1.4.0] - 2026-12-19
 
 ### Added

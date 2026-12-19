@@ -78,6 +78,10 @@ u8 RecData_Deal(void)
         break;
 
     case CMD_IAP_VERIFY:
+        if (Lenth > sizeof(isp_cmd_t->verify.data)) {
+            s = ERR_ERROR;
+            break;
+        }
         if (Verify_Star_flag == 0) {
             Verify_Star_flag = 1;
             if (CodeLen != 0) {

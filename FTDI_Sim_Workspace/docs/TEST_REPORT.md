@@ -124,3 +124,11 @@
 - **零 WCH-Link 全流程 USB IAP 升级闭环 (`python tools/ftlink_upgrader.py --flash App/build/CH32V30x_JtagCable.hex`)**：
   - D2XX 软触发进入 Bootloader V2.0（`4348:55E0`） -> 擦除 (`1 ms`) -> 烧录 `27,560 B` (`2,298 ms`) -> 校验 (`352 ms`) -> 自动跳转新 App -> 500 ms 稳定运行后自动清除装甲 B `BKP_DR1/DR2` -> 上位机自动回读确认 `App V1.4.0 / BL V2.0.0`，全程耗时 **6.83 s**，一次通过。
 - **功能回归**：`tests/test_usb_mpsse_suite.py` 全 7 项 **PASS**；`tests/test_jtag_bypass_spi.py` 实板 `XC7Z020 + DAP` 2048 B @ 18 MHz SPI1+DMA **100% 逐位一致**；条件编译开关全开（`BTN=ON, NRST=ON, VREF=ON`）0 警告编译通过。
+
+## 8. v1.5.0 免驱 WinUSB Bootloader V2.1.0 与 C# `FTLinkStudio` 实测
+
+- **Windows 10 自动绑定系统 `WINUSB` 验证**：软触发进入 Bootloader V2.1.0 后，`Get-PnpDevice` 确认枚举为 `USB\VID_4348&PID_55E1\FTBL2100`，`Class = USBDevice`，`Service = WINUSB`，`Status = OK`，彻底脱离 CH375 驱动。
+- **原生 C# WinUSB 闭环升级实测 (`FTLinkStudio.exe --flash App/build/CH32V30x_JtagCable.hex --sn 1549C1A`)**：
+  - 连续两轮端到端实测（含完整 App `V1.5.0` -> D2XX `0xF0` 软触发 -> WinUSB `4348:55E1` `CMD_IAP_INFO` 识别 `FTLINK-BL V2.1.0` -> `CMD_IAP_ERASE` -> `27,560 B` 烧录 -> 全片校验 -> `CMD_IAP_END` 自动重启 -> 回读验证 `APP=V1.5.0 BL=V2.1.0 USB=HS`），全程 **~4 s**，0 错误、无需 `WCHIAPToolCLI.exe`。
+- **MPSSE 与 JTAG 回归**：`tests/test_usb_mpsse_suite.py` 全 7 项（默认未启用扩展引脚配置下的 T-USB-07 影子寄存器与 `0xD0/0xFF` Vivado 兼容掩码）**PASS**；`tests/test_jtag_bypass_spi.py` 实板 `XC7Z020 + DAP` 2048 B @ 18 MHz SPI1+DMA **100% 逐位一致**。
+- **DeepSeek (`omp-deepseek-flash`) 审查闭环**：修复 Bootloader WCID Properties 长度（`0x8E/0x84 -> 0x8C/0x82`）、产品名字符串截断（`0x2A -> 0x2C`）、USBFS `CMD_IAP_INFO` 响应、`CMD_IAP_VERIFY` 长度越界校验、VREF_DET (`ADBUS7`) 防误输出保护、复位/退出 MPSSE 自动释放扩展 GPIO、默认 `ADBUS6` 由 `PB6` (USBHS_DM) 改至 `PB8`，以及 `D2xxNative.cs` 硬件标志位解码对齐。

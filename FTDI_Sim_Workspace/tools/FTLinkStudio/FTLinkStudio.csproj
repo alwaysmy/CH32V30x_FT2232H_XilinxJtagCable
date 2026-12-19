@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AssemblyName>FTLinkStudio</AssemblyName>
+    <RootNamespace>FTLinkStudio</RootNamespace>
+    <Version>1.5.0</Version>
+    <Company>FTDI_Sim_Workspace</Company>
+    <Product>FTLink Studio</Product>
+    <Description>CH32V30x FT2232H/FT232H Native WinUSB Firmware Upgrader &amp; Pin/Build Configurator</Description>
+  </PropertyGroup>
+</Project>

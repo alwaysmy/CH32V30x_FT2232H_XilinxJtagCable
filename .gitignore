@@ -24,3 +24,7 @@ __pycache__/
 *.jou
 *.log
 *.str
+
+# FTLinkStudio C# build outputs
+FTDI_Sim_Workspace/tools/FTLinkStudio/bin/
+FTDI_Sim_Workspace/tools/FTLinkStudio/obj/
