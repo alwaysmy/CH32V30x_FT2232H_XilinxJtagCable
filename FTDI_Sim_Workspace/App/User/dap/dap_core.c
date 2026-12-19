@@ -142,7 +142,7 @@ static uint32_t handle_dap_info(uint8_t id, uint8_t *out, uint32_t resp_max)
     case DAP_ID_PACKET_COUNT:
         if (resp_max < 2U) { out[0] = 0U; return 1U; }
         out[0] = 1U;
-        out[1] = 1U;
+        out[1] = (uint8_t)DAP_PACKET_COUNT;
         return 2U;
     case DAP_ID_PACKET_SIZE:
         if (resp_max < 3U) { out[0] = 0U; return 1U; }
@@ -319,41 +319,17 @@ static uint32_t handle_dap_transfer_block(const uint8_t *req, uint32_t req_len, 
             uint16_t max_words = (uint16_t)((resp_max - 4U) / 4U);
             uint16_t rd_count = (count <= max_words) ? count : max_words;
             if (rd_count > 0U) {
-                if (treq & DAP_TRANSFER_APnDP) {
-                    resp_val = swd_transfer_retry(treq, NULL);
-                    if (resp_val == SWD_ACK_OK) {
-                        for (uint16_t i = 0U; i < rd_count; i++) {
-                            uint32_t data = 0U;
-                            uint8_t r = (i + 1U == rd_count) ? (DP_RDBUFF | DAP_TRANSFER_RnW) : treq;
-                            resp_val = swd_transfer_retry(r, &data);
-                            if (resp_val != SWD_ACK_OK) break;
-                            wr_u32(&resp[out_pos], data);
-                            out_pos += 4U;
-                            resp_count++;
-                            if (g_dap.transfer_abort) break;
-                        }
-                    }
-                } else {
-                    for (uint16_t i = 0U; i < rd_count; i++) {
-                        uint32_t data = 0U;
-                        resp_val = swd_transfer_retry(treq, &data);
-                        if (resp_val != SWD_ACK_OK) break;
-                        wr_u32(&resp[out_pos], data);
-                        out_pos += 4U;
-                        resp_count++;
-                        if (g_dap.transfer_abort) break;
-                    }
-                }
+                resp_val = dap_phy_swd_read_block(treq, &resp[out_pos], rd_count,
+                                                  (uint8_t)((treq & DAP_TRANSFER_APnDP) ? 1U : 0U),
+                                                  g_dap.retry_count, &g_dap.transfer_abort, &resp_count);
+                out_pos += (uint32_t)resp_count * 4U;
             }
         } else {
-            for (uint16_t i = 0U; i < count; i++) {
-                if (in_pos + 4U > req_len) break;
-                uint32_t data = rd_u32(&req[in_pos]);
-                in_pos += 4U;
-                resp_val = swd_transfer_retry(treq, &data);
-                if (resp_val != SWD_ACK_OK) break;
-                resp_count++;
-                if (g_dap.transfer_abort) break;
+            uint16_t avail_words = (uint16_t)((req_len - in_pos) / 4U);
+            uint16_t wr_count = (count <= avail_words) ? count : avail_words;
+            if (wr_count > 0U) {
+                resp_val = dap_phy_swd_write_block(treq, &req[in_pos], wr_count,
+                                                   g_dap.retry_count, &g_dap.transfer_abort, &resp_count);
             }
             if (resp_val == SWD_ACK_OK) {
                 resp_val = swd_transfer_retry(DP_RDBUFF | DAP_TRANSFER_RnW, NULL);

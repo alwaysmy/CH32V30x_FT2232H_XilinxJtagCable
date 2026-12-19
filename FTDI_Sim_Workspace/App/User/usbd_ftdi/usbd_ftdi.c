@@ -1079,17 +1079,13 @@ static void extra_out_callback(uint8_t busid, uint8_t ep, uint32_t nbytes)
 {
 	(void)ep;
 	extra_usb_busid = busid;
-	if (nbytes > 0) {
-		dap_transport_on_rx(dap_transport_rx_buf(), nbytes);
-	} else {
-		usbd_ep_start_read(busid, EXTRA_OUT_EP, dap_transport_rx_buf(), g_usb_mps);
-	}
+	dap_transport_on_rx_isr(busid, EXTRA_OUT_EP, nbytes);
 }
 
 static void extra_in_callback(uint8_t busid, uint8_t ep, uint32_t nbytes)
 {
-	(void)busid; (void)ep; (void)nbytes;
-	dap_transport_on_tx_done();
+	(void)ep; (void)nbytes;
+	dap_transport_on_tx_done_isr(busid, EXTRA_IN_EP);
 }
 
 static struct usbd_endpoint extra_out_ep = {
@@ -1168,7 +1164,7 @@ static void usbd_event_handler(uint8_t busid, uint8_t event)
 			#elif defined(FTDI_EXTRA_INTF_WINUSB)
 			extra_usb_busid = busid;
 			dap_transport_init(g_usb_mps, g_usb_serial_str);
-			usbd_ep_start_read(busid, EXTRA_OUT_EP, dap_transport_rx_buf(), g_usb_mps);
+			dap_transport_start_rx(busid, EXTRA_OUT_EP);
 			#endif
 			#endif
 			USB_LOG_INFO("USBD Event: CONFIGURED\n");

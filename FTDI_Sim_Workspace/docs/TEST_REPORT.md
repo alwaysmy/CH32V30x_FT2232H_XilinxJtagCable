@@ -193,3 +193,69 @@
   4. `App/User/board_cfg.h`（P1）：按 `SWD_SPI_DUAL_WIRE` 自动切换引脚宏（`0` 时保持当前单线 `PB14` Bit-Bang；`1` 时自动映射为 `PB15=SPI2_MOSI` 输出 + `PB14=SPI2_MISO` 输入），消除注释与宏错位。
   5. `tools/production/provision_wlink.bat`（P0/P2）：OpenOCD 路径改为单次 `flash erase_sector` + 两次 `flash write_image` + `verify_image`（避免二次 `program` 在 CH32V307RCT6/CH32V305CCT6 上整片误擦 Bootloader）；补齐 `wlink reset` 错误码检查与路径引号。
   6. `tools/XLinkStudio/Services/CodeGenerator.cs`（P1）：补全 `FTDI_SWAP_PORT_AB`、`BOARD_PROFILE` 与 `SWD_SPI_DUAL_WIRE` 的 CMake 宏注入，避免重新生成覆盖配置。
+
+
+## 13. 硬件 `SPI2` 双线 SWD 加速（330 Ω 串阻）与三路并发压力实测
+
+- **硬件接线**：PMODMaster (`1549C1A` / `COM14` / `XL1549C1W`)，`PB13=SPI2_SCK (SWCLK)`、`PB14=SPI2_MISO (SWDIO_IN)`、`PB15=SPI2_MOSI (SWDIO_OUT)`，`PB15` 与 `PB14` 间靠近 MCU 侧焊接 **330 Ω** 串联电阻（短杜邦线直连 Cortex-M4 目标板），`-DSWD_SPI_DUAL_WIRE=ON`（同步验证 `SWD_SPI_DUAL_WIRE=OFF` 零告警编译）。
+- **实测中发现并修复的两处硬件/并发根因**：
+  1. 低频预分频 TX 覆盖卡死（`1.00–4.50 MHz`）：初版 2 字节流水写 `DATAR` 前未检查 `TXE`，在 `/32../256` 分频下覆盖发送缓冲导致 `RXNE` 永久等待。
+  2. 三路并发 `36 MHz` SPI2 RX `OVR` 死锁：2 字节在途时被 USB HS JTAG/UART ISR 抢占 `2–5 us` 会丢失 1 字节 RX，导致主循环永久等待 `RXNE`。改为严格单字节在途 `swd_spi_xfer_u8()` 后零关中断且免疫 `OVR`。
+- **7 档频率 16 KB Flash 双读逐字节比对（审查修复后最终复测）**：
+
+| 目标 SWD 频率 | 实际模式 / 分频 | 16 KB 读1 速率 | 16 KB 读2 速率 | 结果 |
+|---|---|---|---|---|
+| `0.50 MHz` | Bit-Bang 自动回退 | `39.3 KB/s` (`407.4 ms`) | `39.3 KB/s` (`406.8 ms`) | **PASS** |
+| `1.00 MHz` | `SPI2 /256` (`562.5 kHz`) | `46.0 KB/s` (`348.1 ms`) | `45.9 KB/s` (`348.3 ms`) | **PASS** |
+| `2.25 MHz` | `SPI2 /64` (`2.25 MHz`) | `150.0 KB/s` (`106.7 ms`) | `150.6 KB/s` (`106.2 ms`) | **PASS** |
+| `4.50 MHz` | `SPI2 /32` (`4.50 MHz`) | `271.9 KB/s` (`58.8 ms`) | `269.8 KB/s` (`59.3 ms`) | **PASS** |
+| `9.00 MHz` | `SPI2 /16` (`9.00 MHz`) | `396.9 KB/s` (`40.3 ms`) | `399.5 KB/s` (`40.0 ms`) | **PASS** |
+| `18.00 MHz` | `SPI2 /8` (`18.00 MHz`) | `526.9 KB/s` (`30.4 ms`) | `525.2 KB/s` (`30.5 ms`) | **PASS** |
+| `36.00 MHz` | `SPI2 /4` (`36.00 MHz`) | **`616.5 KB/s`** (`26.0 ms`) | **`619.7 KB/s`** (`25.8 ms`) | **PASS** |
+
+- **Cortex-M4 SRAM 4 KB 随机写入 + 回读校验（测试后恢复原值）**：
+  - `18 MHz`：**PASS**，`wr = 607.2 KB/s`，`rd = 471.3 KB/s`。
+  - `36 MHz`：**PASS**，**`wr = 735.6 KB/s`**，**`rd = 567.5 KB/s`**。
+- **三路并发压力实测（`threading.Barrier(3)` 同步并发，SPI2-SWD @ 36 MHz）**：
+  - `MI_00` JTAG（`1549C1A`，MPSSE 内部回环 `0x84` @ 15 MHz）：**PASS 20/20 x 2 KB**（`192.7 KB/s`，`0.21 s`，0 错误）。
+  - `MI_01` UART（`COM14`，1 Mbps `PA2<->PA3` 外接回环）：**PASS 20/20 x 2 KB**（`40,960 / 40,960 B`，`0.76 s`，0 错误）。
+  - `MI_02` SPI2-SWD（`XL1549C1W`，36 MHz 实连 Cortex-M4）：**PASS 15/15 x 16 KB**（`450.3 KB/s`，`0.53 s`，0 错误）。
+- **多模型代码审查（DeepSeek-V4.1-Flash + 云端独立子代理；注：GPT Codex 账号额度受限至次日 02:44，其余中转节点不可用）关闭项**：
+  1. `App/User/dap/dap_transport_usb.c`（P0）：`dap_transport_reset()` 在 USB HS Reset ISR 中不再直接调用 `dap_core_reset()`/`dap_phy_deinit()`（避免传输中途关闭 `SPI2 SPE` 导致主循环死等以及 `GPIOB->CFGHR` RMW 竞态），改为置位 `s_reset_pending` 延后至主循环 `dap_transport_poll()` 执行。
+  2. `App/User/dap/dap_phy_ch32v30x.c`（P0/P1/P2）：
+     - `swd_spi_apply_config()` 新增 `BSY` 等待与 `RXNE`/`OVR` 排空（适配 CH32V307 `SPI2/SPI3` 复位后 `RXNE` 可能默认为 1 的硬件特性）；`swd_spi_xfer_u8()` / `swd_spi_wait_bsy()` 全部加入有界超时计数，彻底杜绝硬件异常死等。
+     - `dap_phy_swd_transfer()` 切换 `PB13` 到 `AF_PP` 前检测 `OUTDR`：若此前 `dap_phy_swj_pins()` 将 `SWCLK` 拉低，先拉低 `SWDIO` 再拉高 `SWCLK`，消除伪 Start 上升沿。
+     - `dap_phy_set_clock()` 改用 `RCC_GetClocksFreq(&clks)` 获取真实 `PCLK1_Frequency`，默认 `s_spi_br` 修正为 `SPI_BaudRatePrescaler_256`（`562.5 kHz <= 1 MHz`）并在 `dap_phy_init()` 同步应用。
+     - `WAIT`/`FAULT`/`NO_ACK` 恢复路径统一走 `fast` 判断；读校验错时不覆写 `*data`；`s_idle_cycles == 0` 时不再产生多余 `SWDIO` 低脉冲；同步修正过时注释。
+
+
+## 14. USB HS 多包流水线 + `SPI2` 突发加速优化与真实外部 30 MHz 三路并发实测
+
+- **头文件集中配置（`App/User/board_cfg.h`）**：
+  - `SWD_SPI_DUAL_WIRE`（默认 `0`，CMake `-DSWD_SPI_DUAL_WIRE=ON` 可覆盖）已位于 `board_cfg.h` 第 7 节，本次进一步将 `DAP_PACKET_COUNT`（默认 `8U`，USB HS 多包流水深度，对应 `8 × 512 B` RX + `8 × 512 B` TX = `8 KB` SRAM）与 `SWD_SPI_BURST_FAST`（默认 `1`，开启 `>= 9 MHz` 2 字节流水线无缝 32-bit `SPI2` 突发与 `TransferBlock` 快速通道）一并纳入 `board_cfg.h`，同步修正 `App/build_options.cmake` 过时注释。
+  - 编译体积（`SWD_SPI_DUAL_WIRE=ON` / `OFF` 均 0 告警 0 错误）：`ON` = `text 34,564 B`, `data+bss 22,108 B`（CH32V307 64 KB / CH32V305 32 KB 均充裕）；`OFF` = `text 29,660 B`, `data+bss 22,100 B`。
+- **三项核心吞吐优化**：
+  1. **USB HS 8 槽非阻塞 RX/TX 环形流水线**（`dap_transport_usb.c` + `dap_core.c` + `usbd_ftdi.c`）：将 `DAP_ID_PACKET_COUNT` 从 `1` 提升至 `DAP_PACKET_COUNT = 8`，`extra_out_callback` 收到一包立即 arm 下一空槽，`extra_in_callback` 发完一包立即提交下一待发响应，彻底消除 USB HS Ping-Pong RTT 空转；`dap_transport_poll()` 每次仅执行 1 包以保证 JTAG/UART 低延迟，并在短 `USBHS_IRQn` 临界区内配合 `s_reset_pending` 杜绝竞态。
+  2. **`>= 9 MHz` 无缝 2 字节流水线 32-bit `SPI2` 突发**（`dap_phy_ch32v30x.c`）：`swd_spi_rx_u32_fast()` / `swd_spi_tx_u32_fast()` 在 4 字节突发期间（`36 MHz` 仅 `0.89 us`，`9 MHz` 仅 `3.56 us`，远小于 125 us USB HS 微帧）短暂屏蔽 `USBHS_IRQn`，实现零字节间隙且 0% `RX OVR`；`<= 4.5 MHz` 保持保守单字节在途无中断屏蔽路径。
+  3. **`DAP_TransferBlock` 专用块读写快速通道**（`dap_phy_swd_read_block()` / `dap_phy_swd_write_block()`）：块入口一次预计算请求字节与 `PB13 OUTDR` 校验，连续字之间省去冗余 `swd_pins_gpio_tx()` 切换与每字函数调用开销，`swd_read_bit_fast()` / `swd_clock_cycle_fast()` 收紧为单 `nop`。
+- **优化前后实测对比（PMODMaster `XL1549C1W`，330 Ω 串阻 @ Cortex-M4）**：
+
+| 测试项 | 优化前（单包 + 单字节 SPI2） | 优化后（8 包流水 + 2B 突发 + Block 快速通道） | 提升 |
+|---|---|---|---|
+| `pyOCD` 16 KB Flash 读 @ `9.00 MHz` | `399.5 KB/s` | **`472.1 KB/s`** | `+18.2%` |
+| `pyOCD` 16 KB Flash 读 @ `18.00 MHz` | `526.9 KB/s` | **`638.6 KB/s`** | `+21.2%` |
+| `pyOCD` 16 KB Flash 读 @ `36.00 MHz` | `619.7 KB/s` | **`752.4 KB/s`** | `+21.4%` |
+| `pyOCD` 4 KB SRAM 写 @ `36.00 MHz` | `735.6 KB/s` | **`2,142.9 KB/s`** (`1.87 ms`) | **`2.91x`** |
+| 原始 WinUSB `TransferBlock` 同步读（depth=1） | `671.0 KB/s` | `705.6 KB/s` | `+5.2%` |
+| 原始 WinUSB `TransferBlock` 流水读（depth=8） | 不支持 (`PACKET_COUNT=1`) | **`1,073.1 KB/s`** (`58.7 ms / 63 KB`) | **`+59.9%`** |
+| 原始 WinUSB `TransferBlock` 流水写（depth=8） | 不支持 (`PACKET_COUNT=1`) | **`1,076.8 KB/s`** (`58.5 ms / 63 KB`) | **`+60.5%`** |
+
+- **真实外部 30 MHz MPSSE 三路并发压测（`0x85` 关闭内部回环，实走 `SPI1 + DMA1_Ch2/Ch3` 外设）**：
+  - 修正此前 `0x84` 内部回环绕开 `SPI1+DMA1` 硬件外设的问题，改用 `0x85`（外部模式）+ `0x8A` + `0x86 0x00 0x00`（标称 30 MHz -> `SPI1 /4 = 36 MHz`）+ `0x31` 4 KB 突发，与 `COM14` 1 Mbps 串口及 `XL1549C1W` 36 MHz SPI2-SWD 通过 `threading.Barrier(3)` 同步并发：
+  - `MI_00` JTAG（`1549C1A`，真实外部 `SPI1+DMA1` @ 30 MHz 标称）：**PASS 40/40 x 4 KB**（`758.3 KB/s`，`0.21 s`，0 错误）。
+  - `MI_01` UART（`COM14`，1 Mbps `PA2<->PA3` 外部回环）：**PASS 20/20 x 2 KB**（`40,960 / 40,960 B`，`0.74 s`，0 错误）。
+  - `MI_02` SPI2-SWD（`XL1549C1W`，36 MHz 实连 Cortex-M4）：**PASS 20/20 x 16 KB**（**`677.6 KB/s`**，`0.47 s`，0 错误 — 满载三路并发下仍高于优化前单路速率）。
+- **同类 USB HS 调试器对标与剩余优化路线**：
+  - 同类水平参考：Full-Speed DAPLink 约 `200–500 KB/s`；USB HS 商业/开源探针（ST-Link V3 @ 24 MHz 约 `1.5 MB/s`，J-Link PLUS @ 50 MHz 约 `3 MB/s`，AT32F405/HSLink CherryDAP 1–3+ MB/s）。`pyOCD` Python 层存在约 2x 宿主调度开销，C 语言 OpenOCD / 异步 Overlapped WinUSB 宿主下当前固件即可释放 **1.5–1.8 MB/s**。
+  - **剩余高收益优化项**：(1) 纯 SPI2 整帧（将 `Request + TA + ACK + Data + Parity` 合并为连续 SPI 移位，消除每字 3–4 次 `GPIOB->CFGHR` 切换与 6 次 GPIO Bit-Bang，可冲击 `2.0–2.5 MB/s`）；(2) `OC_TEST_MHZ=168/192` 超频使 `SPI2 /4` 达 `42/48 MHz`（需复测 330 Ω + 杜邦线眼图/误码）；(3) `DAP_SWJ_Sequence` 字节对齐段改走硬件 `SPI2`；(4) `DAP_Transfer` 单包多字也接入块快速路径。
+- **Kimi 代码审查状态**：本次尝试调用 Kimi K3.1 Pro（`office/kimi-code/k3.1-pro`）对 SPI2 与 USB 流水线改动做独立审查，返回 `HTTP 429`（Kimi Code 7 天额度耗尽，将于 12 月 21 日 07:20 UTC+8 重置）；待额度恢复后可补跑一轮。

@@ -46,4 +46,12 @@ void     dap_phy_swd_sequence_in(uint32_t bit_count, uint8_t *data);
  * Returns SWD_ACK_OK / SWD_ACK_WAIT / SWD_ACK_FAULT / SWD_ACK_NO_ACK | 0x08 (parity error). */
 uint8_t  dap_phy_swd_transfer(uint8_t request, uint32_t *data);
 
+/* Block read/write helpers for DAP_TransferBlock (little-endian byte buffers). */
+uint8_t  dap_phy_swd_read_block(uint8_t request, uint8_t *dst_le, uint16_t count,
+                                uint8_t is_ap, uint16_t retry_limit,
+                                volatile uint8_t *abort_flag, uint16_t *done_count);
+uint8_t  dap_phy_swd_write_block(uint8_t request, const uint8_t *src_le, uint16_t count,
+                                 uint16_t retry_limit, volatile uint8_t *abort_flag,
+                                 uint16_t *done_count);
+
 #endif /* _DAP_PHY_H_ */

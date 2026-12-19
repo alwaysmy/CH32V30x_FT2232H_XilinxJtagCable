@@ -1,19 +1,31 @@
 #include "dap_transport.h"
 #include "dap_core.h"
+#include "board_cfg.h"
+#include "ch32v30x.h"
 #include "usbd_core.h"
 #include <string.h>
 
-static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t s_dap_rx_buf[DAP_MAX_PACKET_SIZE];
-static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t s_dap_tx_buf[DAP_MAX_PACKET_SIZE];
+#if (DAP_PACKET_COUNT < 1U) || ((DAP_PACKET_COUNT & (DAP_PACKET_COUNT - 1U)) != 0U)
+#error "DAP_PACKET_COUNT must be a power of 2 >= 1"
+#endif
 
-static volatile uint32_t s_rx_pending_len = 0U;
+#define DAP_RING_MASK   (DAP_PACKET_COUNT - 1U)
+
+static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t s_rx_buf[DAP_PACKET_COUNT][DAP_MAX_PACKET_SIZE];
+static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t s_tx_buf[DAP_PACKET_COUNT][DAP_MAX_PACKET_SIZE];
+static uint16_t s_rx_len[DAP_PACKET_COUNT];
+static uint16_t s_tx_len[DAP_PACKET_COUNT];
+
+static volatile uint32_t s_rx_head        = 0U;
+static volatile uint32_t s_rx_tail        = 0U;
+static volatile uint8_t  s_rx_armed       = 0U;
+
+static volatile uint32_t s_tx_head        = 0U;
+static volatile uint32_t s_tx_tail        = 0U;
 static volatile uint8_t  s_tx_busy        = 0U;
-static volatile uint16_t s_packet_size    = DAP_MAX_PACKET_SIZE;
 
-uint8_t *dap_transport_rx_buf(void)
-{
-    return s_dap_rx_buf;
-}
+static volatile uint8_t  s_reset_pending  = 0U;
+static volatile uint16_t s_packet_size    = DAP_MAX_PACKET_SIZE;
 
 void dap_transport_init(uint16_t packet_size, const char *serial_str)
 {
@@ -22,46 +34,108 @@ void dap_transport_init(uint16_t packet_size, const char *serial_str)
                     ? packet_size : DAP_MAX_PACKET_SIZE;
     dap_core_set_packet_size(s_packet_size);
     dap_core_set_serial(serial_str);
-    s_rx_pending_len = 0U;
-    s_tx_busy = 0U;
+    s_rx_head       = 0U;
+    s_rx_tail       = 0U;
+    s_rx_armed      = 0U;
+    s_tx_head       = 0U;
+    s_tx_tail       = 0U;
+    s_tx_busy       = 0U;
+    s_reset_pending = 0U;
+}
+
+void dap_transport_start_rx(uint8_t busid, uint8_t out_ep)
+{
+    s_rx_armed = 1U;
+    usbd_ep_start_read(busid, out_ep, s_rx_buf[s_rx_head & DAP_RING_MASK], s_packet_size);
 }
 
 void dap_transport_reset(void)
 {
-    dap_core_reset();
-    s_rx_pending_len = 0U;
-    s_tx_busy = 0U;
+    /* Defer dap_core_reset() / dap_phy_deinit() to main-loop dap_transport_poll()
+     * so USB HS Reset ISR never disables SPI2 or races GPIOB->CFGHR mid-transfer. */
+    s_reset_pending = 1U;
+    s_rx_head       = 0U;
+    s_rx_tail       = 0U;
+    s_rx_armed      = 0U;
+    s_tx_head       = 0U;
+    s_tx_tail       = 0U;
+    s_tx_busy       = 0U;
 }
 
-void dap_transport_on_rx(const uint8_t *data, uint32_t len)
+void dap_transport_on_rx_isr(uint8_t busid, uint8_t out_ep, uint32_t len)
 {
-    (void)data;
-    if (len > DAP_MAX_PACKET_SIZE) len = DAP_MAX_PACKET_SIZE;
-    s_rx_pending_len = len;
+    if (len == 0U) {
+        usbd_ep_start_read(busid, out_ep, s_rx_buf[s_rx_head & DAP_RING_MASK], s_packet_size);
+        return;
+    }
+    if (len > s_packet_size) {
+        len = s_packet_size;
+    }
+
+    s_rx_len[s_rx_head & DAP_RING_MASK] = (uint16_t)len;
+    s_rx_head++;
+
+    if ((s_rx_head - s_rx_tail) < DAP_PACKET_COUNT) {
+        s_rx_armed = 1U;
+        usbd_ep_start_read(busid, out_ep, s_rx_buf[s_rx_head & DAP_RING_MASK], s_packet_size);
+    } else {
+        s_rx_armed = 0U;
+    }
 }
 
-void dap_transport_on_tx_done(void)
+void dap_transport_on_tx_done_isr(uint8_t busid, uint8_t in_ep)
 {
-    s_tx_busy = 0U;
+    if (s_tx_tail != s_tx_head) {
+        s_tx_tail++;
+    }
+    if (s_tx_tail != s_tx_head) {
+        uint32_t slot = s_tx_tail & DAP_RING_MASK;
+        if (usbd_ep_start_write(busid, in_ep, s_tx_buf[slot], s_tx_len[slot]) < 0) {
+            s_tx_busy = 0U;
+        }
+    } else {
+        s_tx_busy = 0U;
+    }
 }
 
 void dap_transport_poll(uint8_t busid, uint8_t in_ep, uint8_t out_ep)
 {
-    uint32_t len = s_rx_pending_len;
-    if (len == 0U || s_tx_busy) {
+    if (s_reset_pending) {
+        NVIC_DisableIRQ(USBHS_IRQn);
+        s_reset_pending = 0U;
+        NVIC_EnableIRQ(USBHS_IRQn);
+        dap_core_reset();
         return;
     }
 
-    uint32_t resp_len = dap_core_execute(s_dap_rx_buf, len, s_dap_tx_buf, s_packet_size);
-    s_rx_pending_len = 0U;
+    /* Execute one queued packet per poll iteration to keep JTAG/UART latency minimal */
+    if ((s_rx_head == s_rx_tail) || ((s_tx_head - s_tx_tail) >= DAP_PACKET_COUNT)) {
+        return;
+    }
 
-    /* Re-arm OUT endpoint immediately before/alongside IN transfer */
-    usbd_ep_start_read(busid, out_ep, s_dap_rx_buf, s_packet_size);
+    uint32_t rx_slot  = s_rx_tail & DAP_RING_MASK;
+    uint32_t req_len  = s_rx_len[rx_slot];
+    uint32_t tx_slot  = s_tx_head & DAP_RING_MASK;
+    uint32_t resp_len = dap_core_execute(s_rx_buf[rx_slot], req_len, s_tx_buf[tx_slot], s_packet_size);
 
-    if (resp_len > 0U) {
-        s_tx_busy = 1U;
-        if (usbd_ep_start_write(busid, in_ep, s_dap_tx_buf, resp_len) < 0) {
-            s_tx_busy = 0U;
+    NVIC_DisableIRQ(USBHS_IRQn);
+    if (!s_reset_pending) {
+        s_rx_tail++;
+        if (!s_rx_armed && ((s_rx_head - s_rx_tail) < DAP_PACKET_COUNT)) {
+            s_rx_armed = 1U;
+            usbd_ep_start_read(busid, out_ep, s_rx_buf[s_rx_head & DAP_RING_MASK], s_packet_size);
+        }
+        if (resp_len > 0U) {
+            s_tx_len[tx_slot] = (uint16_t)resp_len;
+            s_tx_head++;
+            if (!s_tx_busy) {
+                s_tx_busy = 1U;
+                uint32_t send_slot = s_tx_tail & DAP_RING_MASK;
+                if (usbd_ep_start_write(busid, in_ep, s_tx_buf[send_slot], s_tx_len[send_slot]) < 0) {
+                    s_tx_busy = 0U;
+                }
+            }
         }
     }
+    NVIC_EnableIRQ(USBHS_IRQn);
 }

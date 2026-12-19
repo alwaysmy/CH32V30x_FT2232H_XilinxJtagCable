@@ -165,3 +165,23 @@ CH32V307 默认主频 144 MHz 且 `SetSysClockTo144_HSE()` 将 APB1 (PCLK1) 配�
 - **12 路 Channel A 扩展 MPSSE GPIO (`board_cfg.h` + `ftdi_mpsse.c`)**：在 Channel B 占用 USART2 串口的同时，Channel A 完整开放 `ADBUS4~7` (`0x80/0x81`) 与 `ACBUS0~7` (`0x82/0x83`) 共 12 路扩展 IO，均可通过独立宏配置端口/引脚/推挽或开漏/上拉或下拉；未启用引脚自动回退至影子寄存器与 Vivado 兼容掩码。
 - **Bootloader V2.1.0 免驱 WinUSB (`VID=0x4348, PID=0x55E1`)**：在 USBHS 与 USBFS 驱动中集成 MS OS 1.0 WCID 描述符（`0xEE` `"MSFT100"`, `CompatID="WINUSB"`, `DeviceInterfaceGUID="{F710B007-4348-55E1-9A2B-1C3D5E7F9012}"`），避开旧 `0x55E0` 的 CH375 驱动；配套 C# WPF 高分屏工具 `tools/FTLinkStudio/` 内置原生 WinUSB IAP 源码与可视化引脚/CMake 代码生成器。
 - **CMSIS-DAP SWD-on-SPI2 硬件加速预留**：`board_cfg.h` 预留 `SPI2`（`PB13=SWCLK`、`PB15=SWDIO`、`PB14=SWDIO_IN`、`PB12=SWD_nRST`），与 SPI1 JTAG (`PA4~7`)、USART2 (`PA2~3`) 及 USBHS (`PB6/PB7`) 零冲突，供下一阶段直接挂载 CMSIS-DAP。
+
+
+## 9. v1.6+ 架构演进：XLink 三层 CMSIS-DAP v2 与硬件 `SPI2` 双线流水线加速
+
+在 FT2232H 复合设备的 `MI_02`（WinUSB Bulk `EP5 0x85/0x05`，`bcdDevice=0x0701` + MS OS 2.0 BOS）上完整落地原生 **CMSIS-DAP v2.1**，与 `MI_00`（FT2232H JTAG/MPSSE）和 `MI_01`（UART）三路并发零冲突运行。
+
+### 9.1 三层解耦与头文件集中配置 (`App/User/board_cfg.h`)
+- **Layer 1 (`dap_transport_usb.c`)**：USB HS Bulk 传输层，管理 `DAP_PACKET_COUNT`（默认 `8U`）深度的 RX/TX 非阻塞环形队列（`8 × 512 B` RX + `8 × 512 B` TX = `8 KB` SRAM）。`extra_out_callback` 收包后立即 arm 下一空槽，`extra_in_callback` 发完立即提交下一响应，彻底消除 `PACKET_COUNT=1` 引起的 USB HS 125 us 微帧 RTT 空转。USB Reset 事件仅置位 `s_reset_pending`，延后至主循环 `dap_transport_poll()` 释放 PHY，避免 ISR 中关闭 `SPI2 SPE` 或与 `GPIOB->CFGHR` RMW 竞态。
+- **Layer 2 (`dap_core.c`)**：平台无关 CMSIS-DAP v2.1 协议引擎，支持 `DAP_Info`（上报 `DAP_ID_PACKET_COUNT = DAP_PACKET_COUNT`）、`DAP_Transfer`、`DAP_TransferBlock`、`DAP_SWJ_*`、`DAP_SWD_*` 及多命令组合。
+- **Layer 3 (`dap_phy_ch32v30x.c`)**：CH32V30x SWD 物理层，所有编译开关均集中在 `App/User/board_cfg.h` 第 7 节（可由 XLinkStudio 固化或 CMake `-D` 覆盖）：
+  - `SWD_SPI_DUAL_WIRE`（`0`=单线 `PB14` Bit-Bang，`1`=双线 `PB15(SPI2_MOSI) --[330R~470R]--> SWDIO <-- PB14(SPI2_MISO)` + `PB13(SPI2_SCK)`）。
+  - `DAP_PACKET_COUNT`（默认 `8U`，2 的幂，控制 USB HS 流水深度）。
+  - `SWD_SPI_BURST_FAST`（默认 `1`，`>= 9 MHz` 开启 2 字节流水无缝 32-bit `SPI2` 突发与 `TransferBlock` 快速通道）。
+
+### 9.2 硬件 `SPI2` 并发与时序关键设计经验
+1. **高/低频分流防 `RX OVR` 与 TX 覆盖**：
+   - `>= 9 MHz`（`/4, /8, /16`）时，32-bit 4 字节突发仅耗时 `0.89–3.56 us`（`< 3%` USB HS 微帧），在 4 字节突发窗口内短暂屏蔽 `USBHS_IRQn` 即可实现零字节间隙的 2 字节流水移位，同时完全杜绝三路并发下 USB ISR 抢占导致的 `SPI2 RX OVR` 死锁。
+   - `<= 4.5 MHz`（`/32../256`）自动回退为无中断屏蔽的严格单字节在途模式（带 `TXE`/`RXNE`/`BSY` 有界超时），低于 `PCLK1/256`（`562.5 kHz`）自动回退 GPIO Bit-Bang。
+2. **`PB13` 空闲极性与复位后 `RXNE` 处理**：CH32V307 `SPI2` 复位后 `RXNE` 可能默认置 1，`swd_spi_apply_config()` 在切换配置前后均排空 `RXNE`/`OVR`；从 GPIO 切回 `SPI2 AF_PP`（CPOL=1, CPHA=2Edge）前确认 `PB13 OUTDR=1`，消除 `DAP_SWJ_Pins` 拉低 `SWCLK` 后的伪 Start 上升沿。
+3. **`DAP_TransferBlock` 块快速通道**：`dap_phy_swd_read_block()` / `write_block()` 在块入口一次预计算请求字节并完成 `OUTDR` 校验，连续字之间省去冗余 `swd_pins_gpio_tx()` 与每字函数调用，在 36 MHz 下实测 `pyOCD` 4 KB SRAM 写达 **2.14 MB/s**、原始 WinUSB 8 深度流水读写达 **1.07 MB/s**，且在真实外部 30 MHz MPSSE (`SPI1+DMA1`) + 1 Mbps UART 三路并发下 0 误码通过。

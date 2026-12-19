@@ -174,17 +174,27 @@
 #endif
 
 /* ============================================================================
- * 7. CMSIS-DAP SWD 硬件 SPI2 加速预留引脚 (与 SPI1 JTAG / USART2 零冲突)
+ * 7. CMSIS-DAP SWD 硬件 SPI2 加速预留引脚与流水线配置 (与 SPI1 JTAG / USART2 零冲突)
  *    - SWCLK  : PB13 (SPI2_SCK)
  *    - 双线硬件 SPI2 模式 (SWD_SPI_DUAL_WIRE=1):
- *        SWDIO_OUT = PB15 (SPI2_MOSI) --[470R]--> Target SWDIO
- *        SWDIO_IN  = PB14 (SPI2_MISO) ----------> Target SWDIO
- *    - 单线 Bit-Bang 模式 (SWD_SPI_DUAL_WIRE=0, 当前 PMODMaster 实测接线):
+ *        SWDIO_OUT = PB15 (SPI2_MOSI) --[330R~470R]--> Target SWDIO
+ *        SWDIO_IN  = PB14 (SPI2_MISO) ---------------> Target SWDIO
+ *    - 单线 Bit-Bang 模式 (SWD_SPI_DUAL_WIRE=0, 无需串联电阻):
  *        SWDIO     = PB14 (单线双向)
  *    - nRST   : PB12 (开漏复位输出)
  * ============================================================================ */
 #ifndef SWD_SPI_DUAL_WIRE
-#define SWD_SPI_DUAL_WIRE      0 /* 0=单线 PB14 Bit-Bang, 1=双线 PB15(MOSI)+470R+PB14(MISO) */
+#define SWD_SPI_DUAL_WIRE      0 /* 0=单线 PB14 Bit-Bang, 1=双线 PB15(MOSI)+330R~470R+PB14(MISO) */
+#endif
+
+/* CMSIS-DAP v2 USB HS 多包流水线深度 (必须为 2 的幂, 1..16; 默认 8 -> 8KB RX/TX 环形队列) */
+#ifndef DAP_PACKET_COUNT
+#define DAP_PACKET_COUNT       8U
+#endif
+
+/* 双线 SPI2 高速 (>=9MHz) 2字节流水线无缝32位突发 + TransferBlock 快速通道 (0=单字节保守, 1=开启) */
+#ifndef SWD_SPI_BURST_FAST
+#define SWD_SPI_BURST_FAST     1
 #endif
 
 #ifndef SWD_SPI_PERIPH
