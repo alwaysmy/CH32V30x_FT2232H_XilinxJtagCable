@@ -19,7 +19,9 @@
 //-----------下面这几个要自己改
 
 /* 使用硬件SPI1 + DMA来优化传输速度 */
+#ifndef USE_HWSPI
 #define USE_HWSPI 1
+#endif
 
 #define JTAGATSPI1
 #ifdef JTAGATSPI1

@@ -3,6 +3,9 @@
 #include "main.h"
 
 #include "usbd_core.h"
+#ifdef FTDI_EXTRA_INTF_HID
+#include "usbd_hid.h"
+#endif
 #include "cdc_uart.h"
 #include "ftdi.h"
 #include "usbd_ftdi.h"
@@ -24,9 +27,37 @@ extern void soft_timer_task(void);
 
 #define UART_IN_EP  0x83
 #define UART_OUT_EP 0x04
-#define UART_INT_EP 0x85
 #define UART_INTF   1
 #define UART_INTERFACE_SIZE (9 + 7 + 7)
+
+#if defined(FTDI_EXTRA_INTF_HID) && (FTDI_DEV != FT232H)
+/* Interface 2: Custom Vendor HID (CMSIS-DAP v1 compatible 64B Interrupt IN/OUT) */
+#define EXTRA_IN_EP          0x85
+#define EXTRA_OUT_EP         0x05
+#define EXTRA_INTF           2
+#define HID_EP_MPS           64
+#define HID_REPORT_DESC_SIZE 27
+#define EXTRA_INTERFACE_SIZE (9 + 9 + 7 + 7)
+#define EXTRA_DESC_BLOCK(hs_or_fs_mps, hid_interval) \
+	, USB_INTERFACE_DESCRIPTOR_INIT(EXTRA_INTF, 0, 2, 0x03, 0x00, 0x00, 5), \
+	0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, HID_REPORT_DESC_SIZE, 0x00, \
+	USB_ENDPOINT_DESCRIPTOR_INIT(EXTRA_IN_EP,  USB_ENDPOINT_TYPE_INTERRUPT, HID_EP_MPS, hid_interval), \
+	USB_ENDPOINT_DESCRIPTOR_INIT(EXTRA_OUT_EP, USB_ENDPOINT_TYPE_INTERRUPT, HID_EP_MPS, hid_interval)
+#elif defined(FTDI_EXTRA_INTF_WINUSB) && (FTDI_DEV != FT232H)
+/* Interface 2: Vendor-Specific Bulk + MS OS 2.0 WinUSB (CMSIS-DAP v2 ready) */
+#define EXTRA_IN_EP          0x85
+#define EXTRA_OUT_EP         0x05
+#define EXTRA_INTF           2
+#define WINUSB_VENDOR_CODE   0x20
+#define EXTRA_INTERFACE_SIZE (9 + 7 + 7)
+#define EXTRA_DESC_BLOCK(hs_or_fs_mps, hid_interval) \
+	, USB_INTERFACE_DESCRIPTOR_INIT(EXTRA_INTF, 0, 2, 0xFF, 0x00, 0x00, 5), \
+	USB_ENDPOINT_DESCRIPTOR_INIT(EXTRA_IN_EP,  USB_ENDPOINT_TYPE_BULK, hs_or_fs_mps, 0x00), \
+	USB_ENDPOINT_DESCRIPTOR_INIT(EXTRA_OUT_EP, USB_ENDPOINT_TYPE_BULK, hs_or_fs_mps, 0x00)
+#else
+#define EXTRA_INTERFACE_SIZE 0
+#define EXTRA_DESC_BLOCK(hs_or_fs_mps, hid_interval)
+#endif
 
 // #define STRING_DESC_LINES 4  //这个根据描述符行数来调整 //没用上，用函数去数了
 
@@ -35,8 +66,12 @@ extern void soft_timer_task(void);
 	#define INTF_NUM        1
 	#define USB_CONFIG_SIZE (9 + JTAG_INTERFACE_SIZE)
 #elif FTDI_DEV==FT2232H||FTDI_DEV==FT4232H
-	#define INTF_NUM        2
-	#define USB_CONFIG_SIZE (9 + JTAG_INTERFACE_SIZE + UART_INTERFACE_SIZE)
+	#if defined(FTDI_EXTRA_INTF_HID) || defined(FTDI_EXTRA_INTF_WINUSB)
+		#define INTF_NUM        3
+	#else
+		#define INTF_NUM        2
+	#endif
+	#define USB_CONFIG_SIZE (9 + JTAG_INTERFACE_SIZE + UART_INTERFACE_SIZE + EXTRA_INTERFACE_SIZE)
 #endif
 
 
@@ -48,8 +83,14 @@ extern void soft_timer_task(void);
 #define JTAG_OUT_SIZE     USB_PACKET_SIZE
 #define JTAG_IN_BUF_SIZE  1024
 /*--------------------------------用户定义描述符开始--------------------------*/
+#if defined(FTDI_EXTRA_INTF_WINUSB) && (FTDI_DEV != FT232H)
+#define FTDI_BCD_USB USB_2_1
+#else
+#define FTDI_BCD_USB USB_2_0
+#endif
+
 static const uint8_t device_descriptor[] = {
-    USB_DEVICE_DESCRIPTOR_INIT(USB_2_0, 0x00, 0x00, 0x00, USBD_VID, USBD_PID, USBD_BCDD, 0x01),//0x900是232H,这里程序实际上应该有问题，如果是232H,驱动只会加载一个端口，pid需要修改为6014,这里bcdDevice应该是0x700否则认为FT2232D，0x400还是2232D,0x600是232R
+    USB_DEVICE_DESCRIPTOR_INIT(FTDI_BCD_USB, 0x00, 0x00, 0x00, USBD_VID, USBD_PID, USBD_BCDD, 0x01),//0x900是232H,这里程序实际上应该有问题，如果是232H,驱动只会加载一个端口，pid需要修改为6014,这里bcdDevice应该是0x700否则认为FT2232D，0x400还是2232D,0x600是232R
 };
 
 static const uint8_t hs_config_descriptor[] = {
@@ -65,6 +106,7 @@ static const uint8_t hs_config_descriptor[] = {
 	USB_INTERFACE_DESCRIPTOR_INIT(UART_INTF, 0, 2, 0xFF, 0xFF, 0xFF, 4),
 	USB_ENDPOINT_DESCRIPTOR_INIT(UART_IN_EP,  USB_ENDPOINT_TYPE_BULK, USB_HS_PACKET_SIZE, 0x00),
 	USB_ENDPOINT_DESCRIPTOR_INIT(UART_OUT_EP, USB_ENDPOINT_TYPE_BULK, USB_HS_PACKET_SIZE, 0x00)
+	EXTRA_DESC_BLOCK(USB_HS_PACKET_SIZE, 0x04)
 	#endif
 };
 
@@ -81,6 +123,7 @@ static const uint8_t fs_config_descriptor[] = {
 	USB_INTERFACE_DESCRIPTOR_INIT(UART_INTF, 0, 2, 0xFF, 0xFF, 0xFF, 4),
 	USB_ENDPOINT_DESCRIPTOR_INIT(UART_IN_EP,  USB_ENDPOINT_TYPE_BULK, USB_FS_PACKET_SIZE, 0x00),
 	USB_ENDPOINT_DESCRIPTOR_INIT(UART_OUT_EP, USB_ENDPOINT_TYPE_BULK, USB_FS_PACKET_SIZE, 0x00)
+	EXTRA_DESC_BLOCK(USB_FS_PACKET_SIZE, 0x01)
 	#endif
 };
 
@@ -95,6 +138,7 @@ static const uint8_t hs_other_speed_descriptor[] = {
 	USB_INTERFACE_DESCRIPTOR_INIT(UART_INTF, 0, 2, 0xFF, 0xFF, 0xFF, 4),
 	USB_ENDPOINT_DESCRIPTOR_INIT(UART_IN_EP,  USB_ENDPOINT_TYPE_BULK, USB_FS_PACKET_SIZE, 0x00),
 	USB_ENDPOINT_DESCRIPTOR_INIT(UART_OUT_EP, USB_ENDPOINT_TYPE_BULK, USB_FS_PACKET_SIZE, 0x00)
+	EXTRA_DESC_BLOCK(USB_FS_PACKET_SIZE, 0x01)
 	#endif
 };
 
@@ -109,6 +153,7 @@ static const uint8_t fs_other_speed_descriptor[] = {
 	USB_INTERFACE_DESCRIPTOR_INIT(UART_INTF, 0, 2, 0xFF, 0xFF, 0xFF, 4),
 	USB_ENDPOINT_DESCRIPTOR_INIT(UART_IN_EP,  USB_ENDPOINT_TYPE_BULK, USB_HS_PACKET_SIZE, 0x00),
 	USB_ENDPOINT_DESCRIPTOR_INIT(UART_OUT_EP, USB_ENDPOINT_TYPE_BULK, USB_HS_PACKET_SIZE, 0x00)
+	EXTRA_DESC_BLOCK(USB_HS_PACKET_SIZE, 0x04)
 	#endif
 };
 
@@ -128,16 +173,96 @@ static const uint8_t device_quality_descriptor[] = {
     0x00,
 }; //0x0a, USB_DESCRIPTOR_TYPE_DEVICE_QUALIFIER, 0x00, 0x02, 0x00, 0x00, 0x00, 0x40, 0x01, 0x00,
 
+#if defined(FTDI_EXTRA_INTF_WINUSB) && (FTDI_DEV != FT232H)
+#define MSOSV2_DESC_LEN 178U
+
+static const uint8_t winusb_msosv2_desc[MSOSV2_DESC_LEN] = {
+    /* MS OS 2.0 Descriptor Set Header (10 bytes) */
+    0x0A, 0x00,
+    0x00, 0x00,
+    0x00, 0x00, 0x03, 0x06, /* Windows 8.1+ (0x06030000) */
+    WBVAL(MSOSV2_DESC_LEN),
+
+    /* Configuration Subset Header (8 bytes, bConfigurationValue is 0-based!) */
+    0x08, 0x00,
+    0x01, 0x00,
+    0x00, 0x00,
+    WBVAL(MSOSV2_DESC_LEN - 10U),
+
+    /* Function Subset Header (8 bytes, MI_02 only -> leaves MI_00/MI_01 for FTDI) */
+    0x08, 0x00,
+    0x02, 0x00,
+    EXTRA_INTF, 0x00,
+    WBVAL(MSOSV2_DESC_LEN - 18U),
+
+    /* MS OS 2.0 Compatible ID Descriptor (20 bytes) */
+    0x14, 0x00,
+    0x03, 0x00,
+    'W', 'I', 'N', 'U', 'S', 'B', 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+
+    /* MS OS 2.0 Registry Property Descriptor: DeviceInterfaceGUIDs (132 bytes, CMSIS-DAP v2 GUID) */
+    0x84, 0x00,
+    0x04, 0x00,
+    0x07, 0x00, /* REG_MULTI_SZ */
+    0x2A, 0x00, /* Name length: 42 bytes */
+    'D', 0, 'e', 0, 'v', 0, 'i', 0, 'c', 0, 'e', 0, 'I', 0, 'n', 0,
+    't', 0, 'e', 0, 'r', 0, 'f', 0, 'a', 0, 'c', 0, 'e', 0, 'G', 0,
+    'U', 0, 'I', 0, 'D', 0, 's', 0, 0, 0,
+    0x50, 0x00, /* Data length: 80 bytes */
+    '{', 0, 'C', 0, 'D', 0, 'B', 0, '3', 0, 'B', 0, '5', 0, 'A', 0,
+    'D', 0, '-', 0, '2', 0, '9', 0, '3', 0, 'B', 0, '-', 0, '4', 0,
+    '6', 0, '6', 0, '3', 0, '-', 0, 'A', 0, 'A', 0, '3', 0, '6', 0,
+    '-', 0, '1', 0, 'A', 0, 'A', 0, 'E', 0, '4', 0, '6', 0, '4', 0,
+    '6', 0, '3', 0, '7', 0, '7', 0, '6', 0, '}', 0, 0, 0, 0, 0
+};
+
+static const uint8_t winusb_bos_desc[] = {
+    /* BOS Header (5 bytes) */
+    0x05, 0x0F, 0x21, 0x00, 0x01,
+    /* Platform Capability Descriptor: Microsoft OS 2.0 (28 bytes) */
+    0x1C, 0x10, 0x05, 0x00,
+    0xDF, 0x60, 0xDD, 0xD8, 0x89, 0x45, 0xC7, 0x4C,
+    0x9C, 0xD2, 0x65, 0x9D, 0x9E, 0x64, 0x8A, 0x9F,
+    0x00, 0x00, 0x03, 0x06,
+    WBVAL(MSOSV2_DESC_LEN),
+    WINUSB_VENDOR_CODE,
+    0x00
+};
+
+static const struct usb_msosv2_descriptor ftlink_msosv2_desc = {
+    .compat_id = winusb_msosv2_desc,
+    .compat_id_len = sizeof(winusb_msosv2_desc),
+    .vendor_code = WINUSB_VENDOR_CODE
+};
+
+static const struct usb_bos_descriptor ftlink_bos_desc = {
+    .string = winusb_bos_desc,
+    .string_len = sizeof(winusb_bos_desc)
+};
+#endif
+
 // 字符串描述符。 注意：不要修改Manufacturer,否则Xilinx Vivado不认设备。
 static const char *string_descriptors[] = {
     (const char[]){ 0x09, 0x04 }, /* Langid */
     "Xilinx",                  /* Manufacturer */
     "FTLINK JTAG",         		/* Product */
+	#if defined(FTDI_EXTRA_INTF_HID) && (FTDI_DEV != FT232H)
+    "20260405H1",                 /* Serial Number (独立实例避免与 NONE/WINUSB 共享 Windows MI_02 缓存) */
+	#elif defined(FTDI_EXTRA_INTF_WINUSB) && (FTDI_DEV != FT232H)
+    "20260405W1",                 /* Serial Number (独立实例避免与 NONE/HID 共享 Windows MI_02 缓存) */
+	#else
     "2026040501",                 /* Serial Number (PMODMaster, 避免与旧A7板 2025100501 冲突) */
+	#endif
 	#if FTDI_DEV==FT232H
 		
 	#elif FTDI_DEV==FT2232H||FTDI_DEV==FT4232H
 	"FTLINK UART",				/* Product */
+	#if defined(FTDI_EXTRA_INTF_HID)
+	"FTLINK HID",
+	#elif defined(FTDI_EXTRA_INTF_WINUSB)
+	"FTLINK WINUSB",
+	#endif
 	#endif
 
 };
@@ -182,7 +307,11 @@ const struct usb_descriptor FTlink_descriptor = {
     .config_descriptor_callback = config_descriptor_callback,
     .device_quality_descriptor_callback = device_quality_descriptor_callback,
     .other_speed_descriptor_callback = other_speed_descriptor_callback,
-    .string_descriptor_callback = string_descriptor_callback
+    .string_descriptor_callback = string_descriptor_callback,
+#if defined(FTDI_EXTRA_INTF_WINUSB) && (FTDI_DEV != FT232H)
+    .msosv2_descriptor = &ftlink_msosv2_desc,
+    .bos_descriptor = &ftlink_bos_desc,
+#endif
 };
 
 
@@ -526,6 +655,11 @@ static volatile u64      pending_reset_deadline = 0;
 
 static volatile uint32_t pending_ctrl_mask = 0;
 static volatile uint8_t  pending_jtag_bitmode = 0;
+
+int ftdi_jtag_ctrl_pending(void)
+{
+	return (pending_ctrl_mask & (CTRL_PEND_JTAG_RESET_SIO | CTRL_PEND_JTAG_PURGE_TX | CTRL_PEND_JTAG_BITMODE)) != 0;
+}
 #if (FTDI_DEV != FT232H)
 static volatile uint32_t pending_uart_baud = 115200;
 static volatile uint8_t  pending_uart_databits = 8;
@@ -822,6 +956,87 @@ int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8
 	return 0;
 }
 
+#if defined(FTDI_EXTRA_INTF_HID) && (FTDI_DEV != FT232H)
+static const uint8_t hid_custom_report_desc[HID_REPORT_DESC_SIZE] = {
+	0x06, 0x00, 0xFF, /* Usage Page (Vendor Defined 0xFF00) */
+	0x09, 0x01,       /* Usage (0x01) */
+	0xA1, 0x01,       /* Collection (Application) */
+	0x15, 0x00,       /*   Logical Minimum (0) */
+	0x26, 0xFF, 0x00, /*   Logical Maximum (255) */
+	0x75, 0x08,       /*   Report Size (8) */
+	0x95, HID_EP_MPS, /*   Report Count (64) */
+	0x09, 0x01,       /*   Usage (0x01) */
+	0x81, 0x02,       /*   Input (Data,Var,Abs) */
+	0x95, HID_EP_MPS, /*   Report Count (64) */
+	0x09, 0x01,       /*   Usage (0x01) */
+	0x91, 0x02,       /*   Output (Data,Var,Abs) */
+	0xC0              /* End Collection */
+};
+
+static struct usbd_interface extra_intf;
+static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t extra_rx_buf[HID_EP_MPS];
+static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t extra_tx_buf[HID_EP_MPS];
+
+static void extra_out_callback(uint8_t busid, uint8_t ep, uint32_t nbytes)
+{
+	(void)ep;
+	if (nbytes > 0) {
+		uint32_t copy_len = (nbytes > HID_EP_MPS) ? HID_EP_MPS : nbytes;
+		memset(extra_tx_buf, 0, HID_EP_MPS);
+		memcpy(extra_tx_buf, extra_rx_buf, copy_len);
+		extra_tx_buf[0] ^= 0x80U; /* Echo marker for host verification */
+		usbd_ep_start_write(busid, EXTRA_IN_EP, extra_tx_buf, HID_EP_MPS);
+	}
+	usbd_ep_start_read(busid, EXTRA_OUT_EP, extra_rx_buf, HID_EP_MPS);
+}
+
+static void extra_in_callback(uint8_t busid, uint8_t ep, uint32_t nbytes)
+{
+	(void)busid; (void)ep; (void)nbytes;
+}
+
+static struct usbd_endpoint extra_out_ep = {
+	.ep_addr = EXTRA_OUT_EP,
+	.ep_cb   = extra_out_callback
+};
+
+static struct usbd_endpoint extra_in_ep = {
+	.ep_addr = EXTRA_IN_EP,
+	.ep_cb   = extra_in_callback
+};
+#elif defined(FTDI_EXTRA_INTF_WINUSB) && (FTDI_DEV != FT232H)
+static struct usbd_interface extra_intf;
+static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t extra_rx_buf[USB_HS_PACKET_SIZE];
+static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t extra_tx_buf[USB_HS_PACKET_SIZE];
+
+static void extra_out_callback(uint8_t busid, uint8_t ep, uint32_t nbytes)
+{
+	(void)ep;
+	if (nbytes > 0) {
+		uint32_t copy_len = (nbytes > USB_HS_PACKET_SIZE) ? USB_HS_PACKET_SIZE : nbytes;
+		memcpy(extra_tx_buf, extra_rx_buf, copy_len);
+		extra_tx_buf[0] ^= 0x80U; /* Echo marker for host verification */
+		usbd_ep_start_write(busid, EXTRA_IN_EP, extra_tx_buf, copy_len);
+	}
+	usbd_ep_start_read(busid, EXTRA_OUT_EP, extra_rx_buf, g_usb_mps);
+}
+
+static void extra_in_callback(uint8_t busid, uint8_t ep, uint32_t nbytes)
+{
+	(void)busid; (void)ep; (void)nbytes;
+}
+
+static struct usbd_endpoint extra_out_ep = {
+	.ep_addr = EXTRA_OUT_EP,
+	.ep_cb   = extra_out_callback
+};
+
+static struct usbd_endpoint extra_in_ep = {
+	.ep_addr = EXTRA_IN_EP,
+	.ep_cb   = extra_in_callback
+};
+#endif
+
 static void usbd_event_handler(uint8_t busid, uint8_t event)
 {
 	switch (event) {
@@ -867,6 +1082,11 @@ static void usbd_event_handler(uint8_t busid, uint8_t event)
 			#if FTDI_DEV==FT232H
 			#elif FTDI_DEV==FT2232H||FTDI_DEV==FT4232H
 			cdc_uart_configured(busid);
+			#if defined(FTDI_EXTRA_INTF_HID)
+			usbd_ep_start_read(busid, EXTRA_OUT_EP, extra_rx_buf, HID_EP_MPS);
+			#elif defined(FTDI_EXTRA_INTF_WINUSB)
+			usbd_ep_start_read(busid, EXTRA_OUT_EP, extra_rx_buf, g_usb_mps);
+			#endif
 			#endif
 			USB_LOG_INFO("USBD Event: CONFIGURED\n");
 			break;
@@ -939,6 +1159,19 @@ void usb_dc_user_init(uint8_t busid, uintptr_t reg_base)
 #if (FTDI_DEV != FT232H)
 	/* Channel B: USART2 DMA (PA2/PA3) */
 	cdc_uart_init(busid, UART_INTF, UART_OUT_EP, UART_IN_EP);
+
+#if defined(FTDI_EXTRA_INTF_HID)
+	/* Interface 2: Custom HID (CMSIS-DAP v1 ready) */
+	usbd_add_interface(busid, usbd_hid_init_intf(busid, &extra_intf, hid_custom_report_desc, sizeof(hid_custom_report_desc)));
+	usbd_add_endpoint(busid, &extra_out_ep);
+	usbd_add_endpoint(busid, &extra_in_ep);
+#elif defined(FTDI_EXTRA_INTF_WINUSB)
+	/* Interface 2: Bulk WinUSB (MS OS 2.0, CMSIS-DAP v2 ready) */
+	memset(&extra_intf, 0, sizeof(extra_intf));
+	usbd_add_interface(busid, &extra_intf);
+	usbd_add_endpoint(busid, &extra_out_ep);
+	usbd_add_endpoint(busid, &extra_in_ep);
+#endif
 #endif
 	usbd_initialize(busid, reg_base, usbd_event_handler);
 }

@@ -2,6 +2,19 @@
 
 All notable changes to `FTDI_Sim_Workspace` (CH32V30x FT2232H/FT232H USB-JTAG & UART Emulator) are documented in this file.
 
+## [v1.3.0] - 2026-12-19
+
+### Added
+- **复合扩展接口编译选项 `FTDI_EXTRA_INTF=NONE|HID|WINUSB`** (`App/CMakeLists.txt`, `App/User/usbd_ftdi/usbd_ftdi.c`):
+  - `HID`：在 FT2232H `MI_02` 追加 64 B Vendor-Defined HID（`EP5 0x85/0x05`，CMSIS-DAP v1 传输就绪），Windows 11 免驱枚举。
+  - `WINUSB`：在 FT2232H `MI_02` 追加 Bulk 端点（`EP5 0x85/0x05`，HS 512 B / FS 64 B）及 MS OS 2.0 BOS/Descriptor Set（自动绑定 `WINUSB` 与 CMSIS-DAP v2 GUID），Windows 11 免驱三接口共存实测通过。
+  - 为 `HID` / `WINUSB` 模式分配独立 USB 序列号后缀（`20260405H1` / `20260405W1`），避免切换模式时与 Windows `MI_02` 注册表缓存冲突。
+- **强制 USB Full-Speed 编译选项 `FTDI_FORCE_USB_FS=ON|OFF`** (`App/CMakeLists.txt`, `usb_dc_usbhs.c`): 支持强制将 USBHS PHY 锁定在 12 Mbps Full-Speed (64 B MPS) 并通过全套 MPSSE / JTAG / UART 实测。
+- **构建说明与验证脚本**：新增 `README.md`（完整编译选项表）与 `tests/test_winusb_echo.py`。
+
+### Fixed
+- **低速 TCK / 超长 `0x8F` 循环内的 Latency Timer 与 EP0 中止响应** (`App/User/usbd_ftdi/ftdi_mpsse.c`, `usbd_ftdi.c`): 在低速位翻转（`jtag_delay_value >= 16`）与 `0x8F` 长时钟循环内周期性推进 `soft_timer_task()`、`ftdi_timer_handle()` 与 `cdc_uart_poll(0)`，并在检测到 `ftdi_jtag_ctrl_pending()`（`SIO_RESET`/`PURGE_TX`/`SET_BITMODE`）时立即中止当前长包返回主循环执行。
+
 ## [v1.2.1] - 2026-12-19
 
 ### Fixed & Optimized (Audit Closeout)

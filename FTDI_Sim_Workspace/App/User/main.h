@@ -8,7 +8,9 @@
 #define FIRMWARE_VERSION "V0.0.4"
 #define BUILD_INFO FIRMWARE_VERSION " (" __DATE__ " " __TIME__ ")"
 
+#ifndef DEBUGPRINT_ENABLE
 #define DEBUGPRINT_ENABLE 0
+#endif
 #if DEBUGPRINT_ENABLE==1
     #define DEBUG_PRINT(fmt, ...) printf("[DGB] " fmt, ##__VA_ARGS__)
 #else

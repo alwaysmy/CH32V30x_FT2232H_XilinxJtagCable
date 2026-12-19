@@ -82,3 +82,29 @@
   2. 大块比特流下发时单条 MPSSE 写指令跨越多个 512 B USB 包，旧版状态机在边界切换时存在 `m_len` 计数与响应包刷新不同步隐患。
   3. Efinity 依赖 `SIO_SET_LATENCY_TIMER` 与 `0x87` (`SEND_IMMEDIATE`) 实现低延迟交互。
 - **新版适配确认**：上述三条路径均已在新版 `ftdi_mpsse.c` 与 `usbd_ftdi.c` 中按规范实现并通过协议套件自动化验证，具备高置信度；待后续接入 Efinity 硬件板卡即可执行最终端到端回归。
+
+---
+
+## 6. 强制 USB Full-Speed 回退与复合接口 (`MI_02` HID / WinUSB) 实测
+
+### 6.1 强制 USB Full-Speed (12 Mbps, 64 B MPS) 实测 (`-DFTDI_FORCE_USB_FS=ON`)
+- **枚举验证**：Windows 11 下 D2XX `FT_GetDeviceInfoDetail` 实测 `012345A` / `012345B` 的 `Flags = 0x0`（`FT_FLAGS_HISPEED = 0`，确认为 Full-Speed 64 B MPS）；同机另一块 A7 板 `2025100501` 仍为 `0x2 (HS)`。
+- **协议与实板测试**：
+  - `tests/test_usb_mpsse_suite.py`：全部 7 项通过（含 512/1024/2048 B 跨包边界、4096 B 回环、Latency Timer 1.3 ms、`0x8E/0x8F` 参数同步、GPIO 影子寄存器与重复 `SIO_RESET`）。
+  - `tests/test_jtag_bypass_spi.py`：实板 `XC7Z020 + ARM DAP` BYPASS 2048 B @ 18 MHz SPI1+DMA **100% 逐位一致**。
+  - `COM9` 串口 1 Mbps 4096 B 自环回传：**100% 一致**（有效速率 0.58 Mbps）。
+
+### 6.2 FT2232H + 自定义 HID (`MI_02`, `-DFTDI_EXTRA_INTF=HID`) 实测
+- **免驱枚举**：Windows 11 下 `MI_00` (`FTDIBUS`)、`MI_01` (`FTDIBUS` -> VCP)、`MI_02` (`HIDClass` 符合 HID 标准的供应商定义设备) 全部 `Status=OK`。
+- **三接口并发验证**：D2XX BYPASS 2048 B @ 18 MHz SPI1+DMA 100% 一致；VCP 6 Mbps 1.20 MB 自环 0 误码；HID `EP5 (0x05/0x85)` 5 组 64 B Report 往返回显全部通过。
+
+### 6.3 FT2232H + WinUSB (`MI_02`, `-DFTDI_EXTRA_INTF=WINUSB`) 实测
+- **免驱枚举**：通过 `bcdUSB = 0x0210` + BOS + MS OS 2.0 Descriptor Set（仅定向 `MI_02`，保留 `bcdDevice = 0x0700` 与 `MI_00/MI_01` 给 FTDI），Windows 11 自动为 `MI_02` 加载系统自带 `WINUSB` 驱动并注册 CMSIS-DAP v2 设备接口 GUID `{CDB3B5AD-293B-4663-AA36-1AAE46463776}`，无需 Zadig 或自定义 INF：
+  - `MI_00`: `USB Serial Converter A` (`FTDIBUS`, `Status=OK`)
+  - `MI_01`: `USB Serial Converter B` (`FTDIBUS`, `COM12`, `Status=OK`)
+  - `MI_02`: `FTLINK WINUSB` (`WINUSB`, `Status=OK`)
+- **三接口实测 (`tests/test_winusb_echo.py` + `tests/test_jtag_bypass_spi.py`)**：
+  - WinUSB Bulk `EP5 (0x05 -> 0x85)`：16 B / 64 B / 256 B / 512 B 往返回显全部 **PASS**。
+  - Channel A (`012345A`)：实板 `XC7Z020 + DAP` BYPASS 2048 B @ 18 MHz SPI1+DMA **100% 逐位一致**。
+  - Channel B (`COM12`)：6 Mbps 64 KB 串口自环 **0 误码**。
+

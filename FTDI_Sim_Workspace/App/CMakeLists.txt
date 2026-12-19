@@ -59,8 +59,34 @@ set(CMAKE_CXX_OUTPUT_EXTENSION .o)
 
 project("${PROJECT_NAME}" LANGUAGES C ASM CXX)
 
+# ---------------------------------------------------------------------------
+# User-configurable CMake build options
+# ---------------------------------------------------------------------------
+set(FTDI_EXTRA_INTF "NONE" CACHE STRING "Extra composite USB interface on MI_02: NONE | HID | WINUSB")
+set_property(CACHE FTDI_EXTRA_INTF PROPERTY STRINGS NONE HID WINUSB)
+option(FTDI_FORCE_USB_FS "Force USB Full-Speed (12 Mbps, 64B MPS) on USBHS PHY" OFF)
+set(OC_TEST_MHZ "0" CACHE STRING "Optional MCU overclock frequency in MHz (0=default 144MHz, 168, 192, 216)")
+
 # Use relative path
 add_compile_options(-fmacro-prefix-map=${CMAKE_SOURCE_DIR}=..)
+
+if(FTDI_FORCE_USB_FS)
+    add_compile_definitions(FTDI_FORCE_USB_FS=1)
+endif()
+
+if(NOT OC_TEST_MHZ STREQUAL "0")
+    add_compile_definitions(OC_TEST_MHZ=${OC_TEST_MHZ})
+endif()
+
+if(FTDI_EXTRA_INTF STREQUAL "HID")
+    add_compile_definitions(FTDI_EXTRA_INTF_HID=1)
+elseif(FTDI_EXTRA_INTF STREQUAL "WINUSB")
+    add_compile_definitions(FTDI_EXTRA_INTF_WINUSB=1)
+elseif(NOT FTDI_EXTRA_INTF STREQUAL "NONE")
+    message(FATAL_ERROR "Invalid FTDI_EXTRA_INTF='${FTDI_EXTRA_INTF}'. Expected NONE, HID, or WINUSB.")
+endif()
+
+message(STATUS "FTDI_Sim Build Config: FTDI_EXTRA_INTF=${FTDI_EXTRA_INTF}, FTDI_FORCE_USB_FS=${FTDI_FORCE_USB_FS}, OC_TEST_MHZ=${OC_TEST_MHZ}")
 
 
 set(SRC_FILES 
@@ -109,7 +135,10 @@ set(SRC_FILES
 "${CMAKE_CURRENT_SOURCE_DIR}/Debug/debug.c"
 "${CMAKE_CURRENT_SOURCE_DIR}/Core/core_riscv.c"
 )
-set(CMAKE_C_FLAGS " -march=rv32imacxw -mabi=ilp32 -msmall-data-limit=8 -msave-restore -fmax-errors=20 -Os -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -fno-common -Wunused -Wuninitialized -g -I\"${CMAKE_CURRENT_SOURCE_DIR}/Debug\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/Core\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/User\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/Peripheral/inc\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/core\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/common\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/class/cdc\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/User/usbd_ftdi\" -std=gnu11")
+if(FTDI_EXTRA_INTF STREQUAL "HID")
+    list(APPEND SRC_FILES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/class/hid/usbd_hid.c")
+endif()
+set(CMAKE_C_FLAGS " -march=rv32imacxw -mabi=ilp32 -msmall-data-limit=8 -msave-restore -fmax-errors=20 -Os -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -fno-common -Wunused -Wuninitialized -g -I\"${CMAKE_CURRENT_SOURCE_DIR}/Debug\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/Core\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/User\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/Peripheral/inc\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/core\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/common\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/class/cdc\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/class/hid\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/User/usbd_ftdi\" -std=gnu11")
 set(CMAKE_CXX_FLAGS " -march=rv32imacxw -mabi=ilp32 -msmall-data-limit=8 -msave-restore -fmax-errors=20 -Os -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -fno-common -Wunused -Wuninitialized -g -std=gnu++11 -fabi-version=0")
 set(CMAKE_ASM_FLAGS " -march=rv32imacxw -mabi=ilp32 -msmall-data-limit=8 -msave-restore -fmax-errors=20 -Os -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -fno-common -Wunused -Wuninitialized -g -I\"${CMAKE_CURRENT_SOURCE_DIR}/Startup\" -x assembler-with-cpp -D__ASSEMBLY__ ")
 

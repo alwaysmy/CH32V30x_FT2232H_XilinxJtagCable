@@ -20,6 +20,7 @@
 #define USB_FS_PACKET_SIZE 64
 
 extern volatile uint16_t g_usb_mps;
+int ftdi_jtag_ctrl_pending(void);
 
 /******************************************/
 #define FT2232H_PID 0x6010

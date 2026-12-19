@@ -912,6 +912,22 @@ int mpsse_execute(uint8_t *req, int req_size)
 						m_state = MPSSE_IDLE;
 					}
 					m_len -= 1;
+					/* 低速 TCK (<=~1.5 MHz) 位翻转长包期间推进软定时器/latency_timer/UART 并响应 EP0 复位/切模式中止 */
+					if (jtag_delay_value >= 16) {
+						extern void soft_timer_task(void);
+						extern void ftdi_timer_handle(void);
+						extern int ftdi_jtag_ctrl_pending(void);
+						soft_timer_task();
+						ftdi_timer_handle();
+#if (FTDI_DEV != FT232H)
+						extern void cdc_uart_poll(uint8_t busid);
+						cdc_uart_poll(0);
+#endif
+						if (ftdi_jtag_ctrl_pending()) {
+							m_state = MPSSE_IDLE;
+							return req_size;
+						}
+					}
 				}
 				break;
 			}
@@ -975,15 +991,25 @@ int mpsse_execute(uint8_t *req, int req_size)
 				m_len = (m_buf[1]<<8) | m_buf[0];
 				m_len += 1;
 				//TODO:对于8F指令，使用SPI优化发送字节
+				extern void soft_timer_task(void);
+				extern void ftdi_timer_handle(void);
+				extern int ftdi_jtag_ctrl_pending(void);
 #if (FTDI_DEV != FT232H)
 				extern void cdc_uart_poll(uint8_t busid);
 #endif
+				int aborted = 0;
 				for(int i=0; i<8*m_len; i++){
-#if (FTDI_DEV != FT232H)
 					if ((i & 31) == 0) {
+						soft_timer_task();
+						ftdi_timer_handle();
+#if (FTDI_DEV != FT232H)
 						cdc_uart_poll(0);
-					}
 #endif
+						if (ftdi_jtag_ctrl_pending()) {
+							aborted = 1;
+							break;
+						}
+					}
 					set_tck(0);
 					for(int j=0; j<jtag_delay_value; j++){
 						asm volatile ("nop");
@@ -997,6 +1023,9 @@ int mpsse_execute(uint8_t *req, int req_size)
 				}
 				set_tck(0);
 				m_state = MPSSE_IDLE;
+				if (aborted) {
+					return req_size;
+				}
 				break;
 			}
 			default:

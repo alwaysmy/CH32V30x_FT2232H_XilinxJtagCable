@@ -99,7 +99,7 @@ int usb_dc_init(uint8_t busid)
     while (--phy_delay);
 
     USBHS_DEVICE->CONTROL = 0;
-#ifdef CONFIG_USB_HS
+#if defined(CONFIG_USB_HS) && !defined(FTDI_FORCE_USB_FS)
     USBHS_DEVICE->CONTROL = USBHS_DMA_EN | USBHS_INT_BUSY_EN | USBHS_HIGH_SPEED;
 #else
     USBHS_DEVICE->CONTROL = USBHS_DMA_EN | USBHS_INT_BUSY_EN | USBHS_FULL_SPEED;
