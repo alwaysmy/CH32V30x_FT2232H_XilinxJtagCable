@@ -108,18 +108,20 @@ void dap_transport_poll(uint8_t busid, uint8_t in_ep, uint8_t out_ep)
         return;
     }
 
-    /* Execute one queued packet per poll iteration to keep JTAG/UART latency minimal */
-    if ((s_rx_head == s_rx_tail) || ((s_tx_head - s_tx_tail) >= DAP_PACKET_COUNT)) {
-        return;
-    }
+    /* Execute up to 4 queued packets per poll iteration to maximize USB HS pipeline
+     * throughput while still yielding regularly to JTAG/UART in the main loop. */
+    uint32_t budget = 4U;
+    while (budget-- && (s_rx_head != s_rx_tail) && ((s_tx_head - s_tx_tail) < DAP_PACKET_COUNT)) {
+        uint32_t rx_slot  = s_rx_tail & DAP_RING_MASK;
+        uint32_t req_len  = s_rx_len[rx_slot];
+        uint32_t tx_slot  = s_tx_head & DAP_RING_MASK;
+        uint32_t resp_len = dap_core_execute(s_rx_buf[rx_slot], req_len, s_tx_buf[tx_slot], s_packet_size);
 
-    uint32_t rx_slot  = s_rx_tail & DAP_RING_MASK;
-    uint32_t req_len  = s_rx_len[rx_slot];
-    uint32_t tx_slot  = s_tx_head & DAP_RING_MASK;
-    uint32_t resp_len = dap_core_execute(s_rx_buf[rx_slot], req_len, s_tx_buf[tx_slot], s_packet_size);
-
-    NVIC_DisableIRQ(USBHS_IRQn);
-    if (!s_reset_pending) {
+        NVIC_DisableIRQ(USBHS_IRQn);
+        if (s_reset_pending) {
+            NVIC_EnableIRQ(USBHS_IRQn);
+            break;
+        }
         s_rx_tail++;
         if (!s_rx_armed && ((s_rx_head - s_rx_tail) < DAP_PACKET_COUNT)) {
             s_rx_armed = 1U;
@@ -136,6 +138,6 @@ void dap_transport_poll(uint8_t busid, uint8_t in_ep, uint8_t out_ep)
                 }
             }
         }
+        NVIC_EnableIRQ(USBHS_IRQn);
     }
-    NVIC_EnableIRQ(USBHS_IRQn);
 }

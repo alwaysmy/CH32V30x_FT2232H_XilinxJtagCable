@@ -185,3 +185,12 @@ CH32V307 默认主频 144 MHz 且 `SetSysClockTo144_HSE()` 将 APB1 (PCLK1) 配�
    - `<= 4.5 MHz`（`/32../256`）自动回退为无中断屏蔽的严格单字节在途模式（带 `TXE`/`RXNE`/`BSY` 有界超时），低于 `PCLK1/256`（`562.5 kHz`）自动回退 GPIO Bit-Bang。
 2. **`PB13` 空闲极性与复位后 `RXNE` 处理**：CH32V307 `SPI2` 复位后 `RXNE` 可能默认置 1，`swd_spi_apply_config()` 在切换配置前后均排空 `RXNE`/`OVR`；从 GPIO 切回 `SPI2 AF_PP`（CPOL=1, CPHA=2Edge）前确认 `PB13 OUTDR=1`，消除 `DAP_SWJ_Pins` 拉低 `SWCLK` 后的伪 Start 上升沿。
 3. **`DAP_TransferBlock` 块快速通道**：`dap_phy_swd_read_block()` / `write_block()` 在块入口一次预计算请求字节并完成 `OUTDR` 校验，连续字之间省去冗余 `swd_pins_gpio_tx()` 与每字函数调用，在 36 MHz 下实测 `pyOCD` 4 KB SRAM 写达 **2.14 MB/s**、原始 WinUSB 8 深度流水读写达 **1.07 MB/s**，且在真实外部 30 MHz MPSSE (`SPI1+DMA1`) + 1 Mbps UART 三路并发下 0 误码通过。
+
+
+### 9.3 v1.7 微架构极限优化经验 (`feat/swd-spi2-turbo-2m`, 标称 `144 MHz` 突破 `2.0 MB/s`)
+1. **无 `fence.i` 轻量化中断屏蔽**：WCH RISC-V SDK 的 `NVIC_DisableIRQ/EnableIRQ` 附带 `fence.i` 会清空 QingKe V4F I-Cache；高频热路径改为直写 `PFIC->IRER/IENR`，单字节省数十周期。
+2. **软件流水线隐藏 8-bit `Req` 移位空窗**：在 `dap_phy_swd_read_block()`/`write_block()` 中，写 `SPI2->DATAR = req_byte` 后不立即空等 `RXNE`，而是利用 32 周期移位窗口并行执行上一字的 7 指令内联奇偶校验与写回（或当前字的字节组装与奇偶 `BSHR` 预计算）。
+3. **CH32V307 硬件约束沉淀**：
+   - `DAP_TransferBlock` 写数据偏移为 `req + 5`（非 4 字节对齐），QingKe V4F 禁止非对齐 `lw`，必须保持字节组装读取。
+   - `SPI2` Master Mode 3 切回 GPIO 模式前必须轮询 `BSY == 0`（仅 `RXNE == 1` 不足以保证末位 SCK 释放完成）。
+   - `DAP_MAX_PACKET_SIZE` 保持 `512 B`（1× USB HS Bulk MPS），避免多 MPS 包在精确 512 B 载荷下触发 ZLP/短包协议分歧；配合 `DAP_PACKET_COUNT = 8` 与 `dap_transport_poll()` 单次最多排空 4 包，在标称 `144 MHz`（`36 MHz` SWCLK）下异步 Overlapped WinUSB 实测达 **读 `1.92 MB/s` / 写 `2.02 MB/s`**，`OC_TEST_MHZ=168`（`42 MHz` SWCLK）下达 **读 `2.24 MB/s` / 写 `2.16 MB/s`**（OpenOCD 实测 `1.58–1.93 MB/s`）。

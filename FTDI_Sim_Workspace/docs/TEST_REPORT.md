@@ -259,3 +259,34 @@
   - 同类水平参考：Full-Speed DAPLink 约 `200–500 KB/s`；USB HS 商业/开源探针（ST-Link V3 @ 24 MHz 约 `1.5 MB/s`，J-Link PLUS @ 50 MHz 约 `3 MB/s`，AT32F405/HSLink CherryDAP 1–3+ MB/s）。`pyOCD` Python 层存在约 2x 宿主调度开销，C 语言 OpenOCD / 异步 Overlapped WinUSB 宿主下当前固件即可释放 **1.5–1.8 MB/s**。
   - **剩余高收益优化项**：(1) 纯 SPI2 整帧（将 `Request + TA + ACK + Data + Parity` 合并为连续 SPI 移位，消除每字 3–4 次 `GPIOB->CFGHR` 切换与 6 次 GPIO Bit-Bang，可冲击 `2.0–2.5 MB/s`）；(2) `OC_TEST_MHZ=168/192` 超频使 `SPI2 /4` 达 `42/48 MHz`（需复测 330 Ω + 杜邦线眼图/误码）；(3) `DAP_SWJ_Sequence` 字节对齐段改走硬件 `SPI2`；(4) `DAP_Transfer` 单包多字也接入块快速路径。
 - **Kimi 代码审查状态**：本次尝试调用 Kimi K3.1 Pro（`office/kimi-code/k3.1-pro`）对 SPI2 与 USB 流水线改动做独立审查，返回 `HTTP 429`（Kimi Code 7 天额度耗尽，将于 12 月 21 日 07:20 UTC+8 重置）；待额度恢复后可补跑一轮。
+
+
+## 15. `feat/swd-spi2-turbo-2m` 冲击 2 MB/s+ 微架构调优、OpenOCD / 异步 Overlapped WinUSB 基线与物理极限实测
+
+在推送 `main` 基线（`5cdca1b`）后，新建分支 `feat/swd-spi2-turbo-2m` 对 `SPI2` SWD 热路径做反汇编级深度剖析与三轮微架构优化（Turbo V1–V3），并引入 **OpenOCD 0.12.0+dev** 与原生 **Windows 异步 Overlapped WinUSB**（`FILE_FLAG_OVERLAPPED` + `QD=1/4/8` 并发异步 I/O）宿主实测。
+
+### 15.1 反汇编定位的 5 项关键微架构瓶颈与优化项
+1. **消除 `NVIC_DisableIRQ/EnableIRQ` 内联的 `fence.i` 指令**：WCH SDK 默认中断开关宏携带 `fence.i`，每字触发 2 次 QingKe V4F I-Cache 冲刷并迫使编译器重载 `SPI2` 基址 6 次；改为直接写 `PFIC->IRER` / `PFIC->IENR`，零 `fence.i` 开销。
+2. **全内联热路径 + 寄存器常驻 `GPIOB->CFGHR` 掩码 + 内联 7 指令奇偶校验**：消除每字 `__riscv_save_0`/`restore_0` 栈帧、`__paritysi2` libgcc 调用与 4 次 `CFGHR` APB2 读-改-写（改为预计算 4 个掩码常量单周期 `sw`）；将冷门错误清理拆为 `__attribute__((noinline))` 保护热循环指令局部性。
+3. **软件流水线隐藏 32 周期 `Req(8)` 移位空窗（Turbo V3）**：在启动下一字 8-bit `SPI2` 请求移位后，利用硬件移位的 ~32 CPU 周期空窗并发完成上一字的 `swd_parity32()` 与 32-bit 写回（读块），或当前字的 32-bit 组装、奇偶校验与 `par_bshr` 预计算（写块）。
+4. **`DAP_SWJ_Sequence` 硬件 `SPI2` 加速 + `dap_transport_poll()` 批量排空（每次最多 4 包）**：在保持 JTAG/UART 低延迟的同时消除主循环单包让出导致的 USB HS 队列抖动。
+5. **实测避坑（工程经验沉淀）**：
+   - **QingKe V4F 非对齐 `lw` 触发 HardFault**：`DAP_TransferBlock` 写命令的数据负载起始于 `req + 5`（1 字节对齐），直接强转 `*(const uint32_t *)src_le` 会在 CH32V307 上触发 `Load address misaligned` 异常导致 USB 掉线；改为字节组装（完全隐藏在 `Req(8)` 32 周期移位窗口内，零额外耗时）。
+   - **CH32V307 `SPI2` 切回 GPIO 前必须等待 `BSY == 0`**：Master Mode 3 下 `RXNE` 在末位采样上升沿置位，但移位器仍保持 `BSY=1` 约半个 SCK 周期；若仅等 `RXNE` 不等 `BSY` 即切换 `GPIOB->CFGHR` 到 `GPIO_TX`，会导致写路径末位/奇偶位毛刺失步。
+   - **330 Ω 串阻 + 杜邦线物理 RC 极限实测**：在 `144 MHz`（`36 MHz` SWCLK）与 `168 MHz`（`42 MHz` SWCLK）下均 100% 稳定通过；`192 MHz`（`48 MHz` SWCLK）超过 330 Ω + 杜邦线上升沿 RC 常数（`cannot read IDR`），降频至 `24 MHz`（`SPI2 /8`）可恢复 `1,429.5 KiB/s`。
+
+### 15.2 OpenOCD 与原生异步 Overlapped WinUSB 实测对比（PMODMaster `XL1549C1W` -> Cortex-M4）
+
+| 版本 / 主频 / SWCLK | OpenOCD 64 KB Flash 读 | OpenOCD 4 KB SRAM 写 (`verify`) | Overlapped WinUSB `QD=1` (256 KiB) | Overlapped WinUSB `QD=4` (256 KiB) |
+|---|---|---|---|---|
+| `main` (`5cdca1b`) @ `144 MHz / 36 MHz` | `1,252.1 KiB/s` (`1.282 MB/s`) | `1,276.7 KiB/s` (PASS) | — | — |
+| **Turbo V3 @ 标称 `144 MHz / 36 MHz`** | **`1,545.0 KiB/s` (`1.582 MB/s`, +23.4%)** | **`1,374.6 KiB/s` (PASS)** | 读 `1.393` / 写 `1.446 MB/s` | **读 `1.921` / 写 `2.023 MB/s`** |
+| **Turbo V3 @ `OC_TEST_MHZ=168 / 42 MHz`** | **`1,649.2 KiB/s` (`1.689 MB/s`, +31.7%)** | **`1,883.2 KiB/s` (`1.928 MB/s`, PASS)** | 读 `1.738` / 写 `1.837 MB/s` | **读 `2.244` / 写 `2.157 MB/s`** |
+| Turbo V2 @ `OC_TEST_MHZ=192 / 48 MHz` | 失败（330 Ω + 杜邦线 RC 极限） | — | — | 降频 `24 MHz` 读 `1,429.5 KiB/s` PASS |
+
+- **标称 `144 MHz` 恢复与三路并发回归（真实外部 30 MHz MPSSE + 1 Mbps UART + 36 MHz SPI2-SWD）**：
+  - `MI_00` JTAG（`1549C1A`，真实外部 `SPI1+DMA1` @ 30 MHz 标称）：**PASS 40/40 x 4 KB**（`714.6 KB/s`）。
+  - `MI_01` UART（`COM14`，1 Mbps 外部回环）：**PASS 20/20 x 2 KB**（`40,960/40,960 B`）。
+  - `MI_02` SPI2-SWD（`XL1549C1W`，36 MHz 实连 Cortex-M4）：**PASS 20/20 x 16 KB**（**`728.9 KB/s`**，较优化前并发速率再提升 `+7.6%`）。
+  - 同步验证 `SWD_SPI_DUAL_WIRE=OFF` 零告警编译通过（`text 29,668 B`），开发板已恢复并烧录标称 `144 MHz` 固件。
+- **审查状态备注**：本轮对 `main` (`5cdca1b`) 尝试调用 GPT Codex Medium 独立审查时返回账号周期额度上限（次日 08:04 恢复），待额度恢复后可补跑一轮。

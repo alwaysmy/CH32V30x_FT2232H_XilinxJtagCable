@@ -266,12 +266,32 @@ SWD_ALWAYS_INLINE void swd_spi_tx_u32(uint32_t val)
 }
 
 #if defined(SWD_SPI_BURST_FAST) && (SWD_SPI_BURST_FAST == 1)
+SWD_ALWAYS_INLINE uint32_t swd_parity32(uint32_t v)
+{
+    v ^= v >> 16;
+    v ^= v >> 8;
+    v ^= v >> 4;
+    return (0x6996U >> (v & 0xFU)) & 1U;
+}
+
+SWD_ALWAYS_INLINE void swd_usbhs_irq_mask(void)
+{
+    PFIC->IRER[(uint32_t)USBHS_IRQn >> 5] = (1U << ((uint32_t)USBHS_IRQn & 0x1FU));
+}
+
+SWD_ALWAYS_INLINE void swd_usbhs_irq_unmask(void)
+{
+    PFIC->IENR[(uint32_t)USBHS_IRQn >> 5] = (1U << ((uint32_t)USBHS_IRQn & 0x1FU));
+}
+
 /* Gapless 2-byte-pipelined 32-bit SPI2 burst (used only at >=9 MHz where the entire
- * 4-byte burst takes 0.89..3.56 us; masks USBHS_IRQn briefly to guarantee 0% RX OVR). */
+ * 4-byte burst takes 0.89..3.56 us; masks USBHS_IRQn without fence.i for 0% RX OVR).
+ * Always wait for BSY==0 before switching GPIOB->CFGHR away from AF_PP so the final
+ * SCK edge finishes cleanly on CH32V30x SPI2. */
 SWD_ALWAYS_INLINE uint32_t swd_spi_rx_u32_fast(void)
 {
     SPI_TypeDef *spi = SWD_SPI_PERIPH;
-    NVIC_DisableIRQ(USBHS_IRQn);
+    swd_usbhs_irq_mask();
     spi->DATAR = 0xFFU;
     while ((spi->STATR & SPI_I2S_FLAG_TXE) == 0U) {}
     spi->DATAR = 0xFFU;
@@ -286,14 +306,14 @@ SWD_ALWAYS_INLINE uint32_t swd_spi_rx_u32_fast(void)
     while ((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) {}
     uint32_t r3 = (uint8_t)spi->DATAR;
     while (spi->STATR & SPI_I2S_FLAG_BSY) {}
-    NVIC_EnableIRQ(USBHS_IRQn);
+    swd_usbhs_irq_unmask();
     return r0 | (r1 << 8) | (r2 << 16) | (r3 << 24);
 }
 
 SWD_ALWAYS_INLINE void swd_spi_tx_u32_fast(uint32_t val)
 {
     SPI_TypeDef *spi = SWD_SPI_PERIPH;
-    NVIC_DisableIRQ(USBHS_IRQn);
+    swd_usbhs_irq_mask();
     spi->DATAR = (uint8_t)(val & 0xFFU);
     while ((spi->STATR & SPI_I2S_FLAG_TXE) == 0U) {}
     spi->DATAR = (uint8_t)((val >> 8) & 0xFFU);
@@ -308,7 +328,7 @@ SWD_ALWAYS_INLINE void swd_spi_tx_u32_fast(uint32_t val)
     while ((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) {}
     (void)spi->DATAR;
     while (spi->STATR & SPI_I2S_FLAG_BSY) {}
-    NVIC_EnableIRQ(USBHS_IRQn);
+    swd_usbhs_irq_unmask();
 }
 #endif
 #endif
@@ -471,6 +491,28 @@ uint8_t dap_phy_swj_pins(uint8_t pin_out, uint8_t pin_sel, uint32_t wait_us)
 
 void dap_phy_swj_sequence(uint32_t bit_count, const uint8_t *data)
 {
+#if defined(SWD_SPI_DUAL_WIRE) && (SWD_SPI_DUAL_WIRE == 1)
+    if (s_use_spi && bit_count >= 8U) {
+        if ((SWD_CLK_PORT->OUTDR & SWD_CLK_PIN) == 0U) {
+            swdio_clr();
+            swclk_set();
+        }
+        swd_pins_spi_tx();
+        while (bit_count >= 8U) {
+            if (s_spi_fast_burst) {
+                swd_spi_tx_u8_fast(*data++);
+            } else {
+                swd_spi_tx_u8(*data++);
+            }
+            bit_count -= 8U;
+        }
+        swdio_set();
+        swd_pins_gpio_tx();
+        if (bit_count == 0U) {
+            return;
+        }
+    }
+#endif
     uint32_t n = 0U;
     uint8_t  val = 0U;
     swdio_out_pp();
@@ -793,28 +835,63 @@ SWD_ALWAYS_INLINE uint8_t swd_make_req_byte(uint8_t request)
     return (uint8_t)(0x81U | ((request & 0x0FU) << 1) | (p << 5));
 }
 
-SWD_HOT_O2 static uint8_t swd_spi_fast_read_one(uint8_t req_byte, uint32_t *out_val,
+__attribute__((noinline))
+static void swd_spi_fast_error_cleanup(uint32_t ack, uint8_t is_write, uint32_t cfghr_gpio_tx)
+{
+    if (ack == SWD_ACK_WAIT || ack == SWD_ACK_FAULT) {
+        if (!is_write) {
+            if (s_data_phase) {
+                for (uint32_t n = 33U; n > 0U; n--) swd_clock_cycle_fast();
+            }
+            swd_clock_cycle_fast();
+        } else {
+            swd_clock_cycle_fast();
+            if (s_data_phase) {
+                swdio_clr();
+                GPIOB->CFGHR = cfghr_gpio_tx;
+                for (uint32_t n = 33U; n > 0U; n--) swd_clock_cycle_fast();
+                swdio_set();
+            }
+        }
+    } else {
+        for (uint32_t n = 34U; n > 0U; n--) swd_clock_cycle_fast();
+    }
+}
+
+SWD_ALWAYS_INLINE uint8_t swd_spi_fast_read_one(uint8_t req_byte, uint32_t *out_val,
+                                                uint32_t cfghr_spi_tx, uint32_t cfghr_spi_rx,
+                                                uint32_t cfghr_gpio_rx, uint32_t cfghr_gpio_tx,
                                                 uint16_t retry_limit, volatile uint8_t *abort_flag)
 {
+    GPIO_TypeDef *gpiob = GPIOB;
+    SPI_TypeDef  *spi   = SWD_SPI_PERIPH;
+    const uint32_t clk  = SWD_CLK_PIN;
     uint32_t retry = retry_limit;
-    uint32_t ack;
+
     for (;;) {
-        swd_pins_spi_tx();
-        swd_spi_tx_u8_fast(req_byte);
-        swd_pins_gpio_rx();
+        gpiob->CFGHR = cfghr_spi_tx;
+        spi->DATAR = req_byte;
+        while ((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) {}
+        (void)spi->DATAR;
+        while (spi->STATR & SPI_I2S_FLAG_BSY) {}
+        gpiob->CFGHR = cfghr_gpio_rx;
 
-        swd_clock_cycle_fast(); /* 1-cycle Host->Target turnaround */
-        ack  = (swd_read_bit_fast() << 0);
-        ack |= (swd_read_bit_fast() << 1);
-        ack |= (swd_read_bit_fast() << 2);
+        /* 1-cycle Host->Target turnaround + 3-bit ACK (register-cached, 0-nop APB2 timing) */
+        gpiob->BCR = clk; gpiob->BSHR = clk;
+        gpiob->BCR = clk; uint32_t r0 = gpiob->INDR; gpiob->BSHR = clk;
+        gpiob->BCR = clk; uint32_t r1 = gpiob->INDR; gpiob->BSHR = clk;
+        gpiob->BCR = clk; uint32_t r2 = gpiob->INDR; gpiob->BSHR = clk;
 
-        if (ack == SWD_ACK_OK) {
-            swd_pins_spi_rx();
+        uint32_t ack = ((r0 >> 14) & 1U) | ((r1 >> 13) & 2U) | ((r2 >> 12) & 4U);
+        if (__builtin_expect(ack == SWD_ACK_OK, 1)) {
+            gpiob->CFGHR = cfghr_spi_rx;
             uint32_t val = swd_spi_rx_u32_fast();
-            swd_pins_gpio_rx();
-            uint32_t bit = swd_read_bit_fast(); /* Parity */
-            swd_clock_cycle_fast();             /* 1-cycle Target->Host turnaround */
-            if ((((uint32_t)__builtin_parity(val)) ^ bit) & 1U) {
+            gpiob->CFGHR = cfghr_gpio_rx;
+
+            gpiob->BCR = clk; uint32_t rp = gpiob->INDR; gpiob->BSHR = clk; /* Parity */
+            gpiob->BCR = clk; gpiob->BSHR = clk;                            /* Target->Host TA */
+
+            if (__builtin_expect((swd_parity32(val) ^ ((rp >> 14) & 1U)) != 0U, 0)) {
                 return 0x08U;
             }
             if (out_val) {
@@ -823,81 +900,10 @@ SWD_HOT_O2 static uint8_t swd_spi_fast_read_one(uint8_t req_byte, uint32_t *out_
             return SWD_ACK_OK;
         }
 
-        if (ack == SWD_ACK_WAIT) {
-            if (s_data_phase) {
-                for (uint32_t n = 33U; n > 0U; n--) swd_clock_cycle_fast();
-            }
-            swd_clock_cycle_fast();
-            if (retry-- && !(*abort_flag)) {
-                continue;
-            }
-            return SWD_ACK_WAIT;
+        swd_spi_fast_error_cleanup(ack, 0U, cfghr_gpio_tx);
+        if (ack == SWD_ACK_WAIT && retry-- && !(*abort_flag)) {
+            continue;
         }
-
-        if (ack == SWD_ACK_FAULT) {
-            if (s_data_phase) {
-                for (uint32_t n = 33U; n > 0U; n--) swd_clock_cycle_fast();
-            }
-            swd_clock_cycle_fast();
-            return SWD_ACK_FAULT;
-        }
-
-        for (uint32_t n = 34U; n > 0U; n--) swd_clock_cycle_fast();
-        return (uint8_t)ack;
-    }
-}
-
-SWD_HOT_O2 static uint8_t swd_spi_fast_write_one(uint8_t req_byte, uint32_t val,
-                                                 uint16_t retry_limit, volatile uint8_t *abort_flag)
-{
-    uint32_t retry = retry_limit;
-    uint32_t ack;
-    for (;;) {
-        swd_pins_spi_tx();
-        swd_spi_tx_u8_fast(req_byte);
-        swd_pins_gpio_rx();
-
-        swd_clock_cycle_fast(); /* 1-cycle Host->Target turnaround */
-        ack  = (swd_read_bit_fast() << 0);
-        ack |= (swd_read_bit_fast() << 1);
-        ack |= (swd_read_bit_fast() << 2);
-
-        if (ack == SWD_ACK_OK) {
-            swd_clock_cycle_fast(); /* 1-cycle Target->Host turnaround */
-            swd_pins_spi_tx();
-            swd_spi_tx_u32_fast(val);
-            swdio_set();
-            swd_pins_gpio_tx();
-            swd_write_bit_fast((uint32_t)__builtin_parity(val));
-            return SWD_ACK_OK;
-        }
-
-        if (ack == SWD_ACK_WAIT) {
-            swd_clock_cycle_fast();
-            if (s_data_phase) {
-                swdio_clr();
-                swd_pins_gpio_tx();
-                for (uint32_t n = 33U; n > 0U; n--) swd_clock_cycle_fast();
-                swdio_set();
-            }
-            if (retry-- && !(*abort_flag)) {
-                continue;
-            }
-            return SWD_ACK_WAIT;
-        }
-
-        if (ack == SWD_ACK_FAULT) {
-            swd_clock_cycle_fast();
-            if (s_data_phase) {
-                swdio_clr();
-                swd_pins_gpio_tx();
-                for (uint32_t n = 33U; n > 0U; n--) swd_clock_cycle_fast();
-                swdio_set();
-            }
-            return SWD_ACK_FAULT;
-        }
-
-        for (uint32_t n = 34U; n > 0U; n--) swd_clock_cycle_fast();
         return (uint8_t)ack;
     }
 }
@@ -917,39 +923,111 @@ SWD_HOT_O2 uint8_t dap_phy_swd_read_block(uint8_t request, uint8_t *dst_le, uint
             swdio_clr();
             swclk_set();
         }
+        const uint32_t cfghr_base    = GPIOB->CFGHR & SWD_SPI_CFGHR_MASK;
+        const uint32_t cfghr_spi_tx  = cfghr_base | SWD_SPI_CFGHR_SPI_TX;
+        const uint32_t cfghr_spi_rx  = cfghr_base | SWD_SPI_CFGHR_SPI_RX;
+        const uint32_t cfghr_gpio_rx = cfghr_base | SWD_SPI_CFGHR_GPIO_RX;
+        const uint32_t cfghr_gpio_tx = cfghr_base | SWD_SPI_CFGHR_GPIO_TX;
+
         uint8_t req_byte    = swd_make_req_byte(request);
         uint8_t rdbuff_byte = swd_make_req_byte(0x0CU | DAP_TRANSFER_RnW);
 
         if (is_ap) {
-            ack = swd_spi_fast_read_one(req_byte, NULL, retry_limit, abort_flag);
+            ack = swd_spi_fast_read_one(req_byte, NULL, cfghr_spi_tx, cfghr_spi_rx,
+                                        cfghr_gpio_rx, cfghr_gpio_tx, retry_limit, abort_flag);
             if (ack != SWD_ACK_OK) {
                 swdio_set();
-                swd_pins_gpio_tx();
+                GPIOB->CFGHR = cfghr_gpio_tx;
                 *done_count = 0U;
                 return ack;
             }
         }
 
+        /* Software-pipelined block read: overlap previous word's parity check and 32-bit
+         * store inside the next word's 8-bit SPI2 request shift window (~32 free cycles). */
+        GPIO_TypeDef *gpiob = GPIOB;
+        SPI_TypeDef  *spi   = SWD_SPI_PERIPH;
+        const uint32_t clk  = SWD_CLK_PIN;
+        uint32_t has_prev   = 0U;
+        uint32_t prev_val   = 0U;
+        uint32_t prev_rp    = 0U;
+
         for (uint16_t i = 0U; i < count; i++) {
-            uint32_t val = 0U;
             uint8_t rb = (is_ap && ((uint16_t)(i + 1U) == count)) ? rdbuff_byte : req_byte;
-            ack = swd_spi_fast_read_one(rb, &val, retry_limit, abort_flag);
-            if (ack != SWD_ACK_OK) {
-                break;
+            uint32_t retry = retry_limit;
+            for (;;) {
+                gpiob->CFGHR = cfghr_spi_tx;
+                spi->DATAR = rb;
+
+                if (has_prev) {
+                    has_prev = 0U;
+                    if (__builtin_expect((swd_parity32(prev_val) ^ ((prev_rp >> 14) & 1U)) != 0U, 0)) {
+                        while ((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) {}
+                        (void)spi->DATAR;
+                        while (spi->STATR & SPI_I2S_FLAG_BSY) {}
+                        gpiob->CFGHR = cfghr_gpio_rx;
+                        swd_spi_fast_error_cleanup(0x07U, 0U, cfghr_gpio_tx);
+                        ack = 0x08U;
+                        goto read_done;
+                    }
+                    dst_le[0] = (uint8_t)(prev_val & 0xFFU);
+                    dst_le[1] = (uint8_t)((prev_val >> 8) & 0xFFU);
+                    dst_le[2] = (uint8_t)((prev_val >> 16) & 0xFFU);
+                    dst_le[3] = (uint8_t)((prev_val >> 24) & 0xFFU);
+                    dst_le += 4U;
+                    done++;
+                }
+
+                while ((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) {}
+                (void)spi->DATAR;
+                while (spi->STATR & SPI_I2S_FLAG_BSY) {}
+                gpiob->CFGHR = cfghr_gpio_rx;
+
+                gpiob->BCR = clk; gpiob->BSHR = clk;
+                gpiob->BCR = clk; uint32_t r0 = gpiob->INDR; gpiob->BSHR = clk;
+                gpiob->BCR = clk; uint32_t r1 = gpiob->INDR; gpiob->BSHR = clk;
+                gpiob->BCR = clk; uint32_t r2 = gpiob->INDR; gpiob->BSHR = clk;
+
+                uint32_t a = ((r0 >> 14) & 1U) | ((r1 >> 13) & 2U) | ((r2 >> 12) & 4U);
+                if (__builtin_expect(a == SWD_ACK_OK, 1)) {
+                    gpiob->CFGHR = cfghr_spi_rx;
+                    prev_val = swd_spi_rx_u32_fast();
+                    gpiob->CFGHR = cfghr_gpio_rx;
+
+                    gpiob->BCR = clk; prev_rp = gpiob->INDR; gpiob->BSHR = clk;
+                    gpiob->BCR = clk; gpiob->BSHR = clk;
+                    has_prev = 1U;
+                    ack = SWD_ACK_OK;
+                    break;
+                }
+
+                swd_spi_fast_error_cleanup(a, 0U, cfghr_gpio_tx);
+                if (a == SWD_ACK_WAIT && retry-- && !(*abort_flag)) {
+                    continue;
+                }
+                ack = (uint8_t)a;
+                goto read_done;
             }
-            dst_le[0] = (uint8_t)(val & 0xFFU);
-            dst_le[1] = (uint8_t)((val >> 8) & 0xFFU);
-            dst_le[2] = (uint8_t)((val >> 16) & 0xFFU);
-            dst_le[3] = (uint8_t)((val >> 24) & 0xFFU);
-            dst_le += 4U;
-            done++;
-            if (*abort_flag) {
+            if (__builtin_expect(*abort_flag != 0U, 0)) {
                 break;
             }
         }
 
+        if (has_prev) {
+            if (__builtin_expect((swd_parity32(prev_val) ^ ((prev_rp >> 14) & 1U)) != 0U, 0)) {
+                ack = 0x08U;
+            } else {
+                dst_le[0] = (uint8_t)(prev_val & 0xFFU);
+                dst_le[1] = (uint8_t)((prev_val >> 8) & 0xFFU);
+                dst_le[2] = (uint8_t)((prev_val >> 16) & 0xFFU);
+                dst_le[3] = (uint8_t)((prev_val >> 24) & 0xFFU);
+                done++;
+            }
+        }
+
+read_done:
         swdio_set();
-        swd_pins_gpio_tx();
+        GPIOB->CFGHR = cfghr_gpio_tx;
         *done_count = done;
         return ack;
     }
@@ -997,24 +1075,72 @@ SWD_HOT_O2 uint8_t dap_phy_swd_write_block(uint8_t request, const uint8_t *src_l
             swdio_clr();
             swclk_set();
         }
-        uint8_t req_byte = swd_make_req_byte(request);
+        const uint32_t cfghr_base    = GPIOB->CFGHR & SWD_SPI_CFGHR_MASK;
+        const uint32_t cfghr_spi_tx  = cfghr_base | SWD_SPI_CFGHR_SPI_TX;
+        const uint32_t cfghr_gpio_rx = cfghr_base | SWD_SPI_CFGHR_GPIO_RX;
+        const uint32_t cfghr_gpio_tx = cfghr_base | SWD_SPI_CFGHR_GPIO_TX;
+
+        /* Software-pipelined block write: load 32-bit word (bytewise, src_le is at req+5
+         * which is 1-byte aligned!) and precompute parity BSHR inside the 8-bit SPI2
+         * request shift window (~32 free cycles). */
+        GPIO_TypeDef *gpiob = GPIOB;
+        SPI_TypeDef  *spi   = SWD_SPI_PERIPH;
+        const uint32_t clk  = SWD_CLK_PIN;
+        uint8_t req_byte    = swd_make_req_byte(request);
+
         for (uint16_t i = 0U; i < count; i++) {
-            uint32_t val = (uint32_t)src_le[0]
-                         | ((uint32_t)src_le[1] << 8)
-                         | ((uint32_t)src_le[2] << 16)
-                         | ((uint32_t)src_le[3] << 24);
-            src_le += 4U;
-            ack = swd_spi_fast_write_one(req_byte, val, retry_limit, abort_flag);
-            if (ack != SWD_ACK_OK) {
-                break;
+            uint32_t retry = retry_limit;
+            for (;;) {
+                gpiob->CFGHR = cfghr_spi_tx;
+                spi->DATAR = req_byte;
+
+                uint32_t val = (uint32_t)src_le[0]
+                             | ((uint32_t)src_le[1] << 8)
+                             | ((uint32_t)src_le[2] << 16)
+                             | ((uint32_t)src_le[3] << 24);
+                uint32_t par = swd_parity32(val);
+                uint32_t par_bshr = (clk << 16)
+                                  | (par ? (uint32_t)SWD_DIO_PIN : ((uint32_t)SWD_DIO_PIN << 16));
+
+                while ((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) {}
+                (void)spi->DATAR;
+                while (spi->STATR & SPI_I2S_FLAG_BSY) {}
+                gpiob->CFGHR = cfghr_gpio_rx;
+
+                gpiob->BCR = clk; gpiob->BSHR = clk;
+                gpiob->BCR = clk; uint32_t r0 = gpiob->INDR; gpiob->BSHR = clk;
+                gpiob->BCR = clk; uint32_t r1 = gpiob->INDR; gpiob->BSHR = clk;
+                gpiob->BCR = clk; uint32_t r2 = gpiob->INDR; gpiob->BSHR = clk;
+
+                uint32_t a = ((r0 >> 14) & 1U) | ((r1 >> 13) & 2U) | ((r2 >> 12) & 4U);
+                if (__builtin_expect(a == SWD_ACK_OK, 1)) {
+                    gpiob->BCR = clk; gpiob->BSHR = clk;
+                    gpiob->CFGHR = cfghr_spi_tx;
+                    swd_spi_tx_u32_fast(val);
+                    gpiob->CFGHR = cfghr_gpio_tx;
+                    gpiob->BSHR = par_bshr;
+                    __asm volatile ("nop");
+                    gpiob->BSHR = clk;
+                    ack = SWD_ACK_OK;
+                    break;
+                }
+
+                swd_spi_fast_error_cleanup(a, 1U, cfghr_gpio_tx);
+                if (a == SWD_ACK_WAIT && retry-- && !(*abort_flag)) {
+                    continue;
+                }
+                ack = (uint8_t)a;
+                goto write_done;
             }
+            src_le += 4U;
             done++;
-            if (*abort_flag) {
+            if (__builtin_expect(*abort_flag != 0U, 0)) {
                 break;
             }
         }
+write_done:
         swdio_set();
-        swd_pins_gpio_tx();
+        GPIOB->CFGHR = cfghr_gpio_tx;
         *done_count = done;
         return ack;
     }
