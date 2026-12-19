@@ -2,11 +2,20 @@
 #define _FTDI_DEV_CFG_H_
 
 
-/*下面是用户编辑的内容,用来切换模拟的设备*/
+//------------固定宏定义，用于后面的切换判断--------------
+#define FT232H 0
+#define FT2232H 1
+#define FT4232H 2
+
+#define EEPROM_93C46 0
+#define EEPROM_93C56 1
+#define EEPROM_93C66 2
+// /------------------------------------
+
+/* 默认模拟设备型号，可通过 App/build_options.cmake 或 -DFTDI_DEV=... 覆盖 */
+#ifndef FTDI_DEV
 #define FTDI_DEV FT2232H
-// #define FTDI_DEV FT232H
-// #define FTDI_DEV FT4232H
-// #define FTDI_DEV FT2232D
+#endif
 
 // 注意，FT232H不支持93C46；FT2232H 可用 93C46
 #if (FTDI_DEV == FT2232H)
@@ -17,16 +26,6 @@
 
 //这个是BUFFER深度，实际上没啥影响。。。够用可以设置小一点,也不用一样//TODO:试试
 #define USER_BUFFER_SETTING 1   //TODO:缓冲区改成2K 2K之后XIlinx会卡死在0x87
-
-//------------固定宏定义，用于后面的切换判断--------------
-#define FT232H 0
-#define FT2232H 1
-#define FT4232H 2
-
-#define EEPROM_93C46 0
-#define EEPROM_93C56 1
-#define EEPROM_93C66 2
-// /------------------------------------
 
 
 

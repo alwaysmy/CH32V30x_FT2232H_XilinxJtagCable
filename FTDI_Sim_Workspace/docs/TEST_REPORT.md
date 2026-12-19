@@ -3,7 +3,7 @@
 > **测试日期**: 2026-12-19  
 > **被测硬件**: `PMODMaster_CH32V30x_20260405` (CH32V307RCT6, USB SN `2026040501`, EEPROM SN `012345A`/`012345B`, `PID_6010`, Ch B `COM9`)  
 > **目标开发板**: `HelloFPGA-7020` (`xc7z020clg484-2`, `PL IDCODE = 0x23727093`, `ARM DAP = 0x4BA00477`, 杜邦线飞线连接, 串口 `PA2 <-> PA3` 自环)  
-> **软件环境**: Windows 11 + 官方 FTDI D2XX/VCP 驱动 + Xilinx Vivado 2018.3 / 2023.1.1 + XSDB + Python 3 (`pyserial` / `ctypes` D2XX)
+> **软件环境**: Microsoft Windows 10 专业版 (10.0.19045 / 22H2, 64 位) + 官方 FTDI D2XX/VCP 驱动 + Xilinx Vivado 2018.3 / 2023.1.1 + XSDB + Python 3 (`pyserial` / `ctypes` D2XX)
 
 ---
 
@@ -85,21 +85,29 @@
 
 ---
 
-## 6. 强制 USB Full-Speed 回退与复合接口 (`MI_02` HID / WinUSB) 实测
+## 6. 强制 USB Full-Speed 回退基线（GD32 移植参考）与复合接口 (`MI_02` HID / WinUSB) 实测
 
-### 6.1 强制 USB Full-Speed (12 Mbps, 64 B MPS) 实测 (`-DFTDI_FORCE_USB_FS=ON`)
-- **枚举验证**：Windows 11 下 D2XX `FT_GetDeviceInfoDetail` 实测 `012345A` / `012345B` 的 `Flags = 0x0`（`FT_FLAGS_HISPEED = 0`，确认为 Full-Speed 64 B MPS）；同机另一块 A7 板 `2025100501` 仍为 `0x2 (HS)`。
-- **协议与实板测试**：
-  - `tests/test_usb_mpsse_suite.py`：全部 7 项通过（含 512/1024/2048 B 跨包边界、4096 B 回环、Latency Timer 1.3 ms、`0x8E/0x8F` 参数同步、GPIO 影子寄存器与重复 `SIO_RESET`）。
-  - `tests/test_jtag_bypass_spi.py`：实板 `XC7Z020 + ARM DAP` BYPASS 2048 B @ 18 MHz SPI1+DMA **100% 逐位一致**。
-  - `COM9` 串口 1 Mbps 4096 B 自环回传：**100% 一致**（有效速率 0.58 Mbps）。
+### 6.1 强制 USB Full-Speed (12 Mbps, 64 B MPS) 完整性能基线 (`-DFTDI_FORCE_USB_FS=ON`)
+- **枚举确认**：Windows 10 专业版 (10.0.19045) 下 D2XX `FT_GetDeviceInfoDetail` 实测 `012345A` / `012345B` 的 `Flags = 0x0`（`FT_FLAGS_HISPEED = 0`，确认为 Full-Speed 64 B MPS）；同机 A7 板 `2025100501` 仍为 `0x2 (HS)`。
+- **协议与功能验证**：`tests/test_usb_mpsse_suite.py` 全部 7 项通过、`tests/test_jtag_bypass_spi.py` 2048 B @ 18 MHz SPI1+DMA 100% 逐位一致；Vivado 2023.1.1 下 VIO (`a5/3c/f0/5a`) 与 ILA 1024 采样捕获全通过。
+- **FS 持续吞吐基线表**（`tests/test_fs_baseline.py` + `tests/vivado_36m_test.tcl`，供后续 GD32 全速移植对比）：
+
+| 测试项目 | 载荷 / 条件 | 实测耗时 / 吞吐 | 状态与说明 |
+|---|---|---|---|
+| **Vivado 4.05 MB `.bit` 烧录** | `top.bit` (4,045,665 B), 36 MHz SPI1+DMA | **4,464 ~ 4,973 ms (~6.51 ~ 7.25 Mbps, ~906 KB/s)** | **PASS**（连续 3 次 `DONE=1, CRC_ERR=0`，VIO + ILA 全通过；对比 HS 为 1,101 ms / 29.40 Mbps） |
+| **D2XX JTAG 纯写入突发** | 256 KB (`0x19` 32 KB 分块) | **273.8 ms -> 7.66 Mbps (934.9 KB/s)** | **PASS**（已接近 USB 1.1 FS Bulk ~950 KB/s 理论上限） |
+| **D2XX JTAG 全双工读写** | 64 KB 内部环回 (`0x84` + `0x39`) | **239.6 ms -> 2.19 Mbps (267.1 KB/s)** | **PASS**（0 误码） |
+| **FS 串口 1.00 Mbps 持续流** | 全双工并发 3.05 s, 303 KB | **0.80 Mbps（8N1 有效线速 99.5%）** | **PASS**（0 误码；注：8N1 1 字节含起止位共 10 bit，1 Mbps 波特率理论净载荷上限为 0.80 Mbps） |
+| **FS 串口 2.00 Mbps 持续流** | 全双工并发 3.03 s, 602 KB | **1.59 Mbps（8N1 有效线速 99.5%）** | **PASS**（0 误码） |
+| **FS 串口 4.50 Mbps 持续流** | 全双工并发 3.02 s, 1.39 MB | **3.69 Mbps（8N1 有效线速 ~100%）** | **PASS**（0 误码） |
+| **FS 串口 6.00 Mbps 全双工** | 双向 6 Mbps 需 ~11.6 Mbps 原始 USB 带宽 | 丢包（超出 USB 1.1 FS ~9.5 Mbps 可用 Bulk 总线带宽） | **预期物理上限**（全双工稳定建议 <= 2~4.5 Mbps，单向或 HS 模式可稳跑 6 Mbps） |
 
 ### 6.2 FT2232H + 自定义 HID (`MI_02`, `-DFTDI_EXTRA_INTF=HID`) 实测
-- **免驱枚举**：Windows 11 下 `MI_00` (`FTDIBUS`)、`MI_01` (`FTDIBUS` -> VCP)、`MI_02` (`HIDClass` 符合 HID 标准的供应商定义设备) 全部 `Status=OK`。
+- **免驱枚举**：Windows 10 专业版下 `MI_00` (`FTDIBUS`)、`MI_01` (`FTDIBUS` -> VCP)、`MI_02` (`HIDClass` 符合 HID 标准的供应商定义设备) 全部 `Status=OK`。
 - **三接口并发验证**：D2XX BYPASS 2048 B @ 18 MHz SPI1+DMA 100% 一致；VCP 6 Mbps 1.20 MB 自环 0 误码；HID `EP5 (0x05/0x85)` 5 组 64 B Report 往返回显全部通过。
 
 ### 6.3 FT2232H + WinUSB (`MI_02`, `-DFTDI_EXTRA_INTF=WINUSB`) 实测
-- **免驱枚举**：通过 `bcdUSB = 0x0210` + BOS + MS OS 2.0 Descriptor Set（仅定向 `MI_02`，保留 `bcdDevice = 0x0700` 与 `MI_00/MI_01` 给 FTDI），Windows 11 自动为 `MI_02` 加载系统自带 `WINUSB` 驱动并注册 CMSIS-DAP v2 设备接口 GUID `{CDB3B5AD-293B-4663-AA36-1AAE46463776}`，无需 Zadig 或自定义 INF：
+- **免驱枚举**：通过 `bcdUSB = 0x0210` + BOS + MS OS 2.0 Descriptor Set（仅定向 `MI_02`，保留 `bcdDevice = 0x0700` 与 `MI_00/MI_01` 给 FTDI），Windows 10 专业版自动为 `MI_02` 加载系统自带 `WINUSB` 驱动并注册 CMSIS-DAP v2 设备接口 GUID `{CDB3B5AD-293B-4663-AA36-1AAE46463776}`，无需 Zadig 或自定义 INF：
   - `MI_00`: `USB Serial Converter A` (`FTDIBUS`, `Status=OK`)
   - `MI_01`: `USB Serial Converter B` (`FTDIBUS`, `COM12`, `Status=OK`)
   - `MI_02`: `FTLINK WINUSB` (`WINUSB`, `Status=OK`)

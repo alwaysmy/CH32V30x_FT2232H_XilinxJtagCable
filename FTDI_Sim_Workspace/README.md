@@ -30,15 +30,18 @@ cmake --build App/build -j 8
 
 ## 编译选项说明
 
-### 1. CMake 命令行选项（推荐，直接 `-D` 传入）
+所有编译选项已集中定义在 **`App/build_options.cmake`** 中（打开文件即可一目了然看到所有开关和默认值），并且**全部支持通过 `cmake -D<选项>=<值>` 命令行覆盖**。
 
-| 选项名 | 可选值 | 默认值 | 说明 |
-|---|---|---|---|
-| `FTDI_EXTRA_INTF` | `NONE` / `HID` / `WINUSB` | `NONE` | 在 FT2232H `MI_00`/`MI_01` 之后追加第 3 个 USB 复合接口 `MI_02`（占用 `EP5 IN 0x85 / OUT 0x05`）：<br>- `NONE`：标准双通道 FT2232H（USB SN `2026040501`）<br>- `HID`：64 B Vendor-Defined HID，Windows 免驱（CMSIS-DAP v1 传输就绪，SN `20260405H1`）<br>- `WINUSB`：512 B/64 B Bulk + MS OS 2.0 BOS 描述符，自动绑定 `WINUSB` 与 CMSIS-DAP v2 GUID `{CDB3B5AD-293B-4663-AA36-1AAE46463776}`（SN `20260405W1`） |
-| `FTDI_FORCE_USB_FS` | `OFF` / `ON` | `OFF` | 强制 USBHS PHY 工作在 **Full-Speed (12 Mbps, 64 B MPS)** 模式，用于回退兼容测试或全速 Hub 联调 |
-| `OC_TEST_MHZ` | `0` / `168` / `192` / `216` | `0` | 可选 PLL2 超频测试挡位（`0` 表示默认 144 MHz 生产主频；非零值仅用于实验室频率上限扫描） |
+| 选项名 | 定义文件 | 可选值 | 默认值 | 说明 |
+|---|---|---|---|---|
+| `FTDI_DEV` | `App/build_options.cmake` | `FT2232H` / `FT232H` | `FT2232H` | 切换双通道 FT2232H（`PID_6010`）或单通道 FT232H（`PID_6014`） |
+| `FTDI_EXTRA_INTF` | `App/build_options.cmake` | `NONE` / `HID` / `WINUSB` | `NONE` | 在 `MI_00`/`MI_01` 后追加 `MI_02`（`EP5 0x85/0x05`）：`HID`（64 B Vendor HID, CMSIS-DAP v1, SN `20260405H1`）；`WINUSB`（Bulk + MS OS 2.0 BOS + CMSIS-DAP v2 GUID `{CDB3B5AD-293B-4663-AA36-1AAE46463776}`, SN `20260405W1`），Windows 10 免驱 |
+| `FTDI_FORCE_USB_FS` | `App/build_options.cmake` | `OFF` / `ON` | `OFF` | 强制 USBHS PHY 工作在 **Full-Speed (12 Mbps, 64 B MPS)** 模式，用于回退兼容或 GD32 全速基线对比 |
+| `USE_HWSPI` | `App/build_options.cmake` | `ON` / `OFF` | `ON` | `ON` 启用 SPI1+DMA 硬件 JTAG 加速（最高 36 MHz）；`OFF` 退回纯 GPIO Bit-Bang |
+| `OC_TEST_MHZ` | `App/build_options.cmake` | `0` / `168` / `192` / `216` | `0` | 可选 PLL2 超频测试挡位（`0` 为默认 144 MHz 生产主频） |
+| `DEBUGPRINT_ENABLE` | `App/build_options.cmake` | `OFF` / `ON` | `OFF` | `ON` 开启 USART3 (`PB10`) 调试日志输出；生产保持 `OFF` |
 
-**常用组合示例**：
+**常用 `-D` 覆盖示例**：
 
 ```powershell
 # 1) 启用 FT2232H + WinUSB (MI_02) 免驱复合设备
@@ -54,17 +57,9 @@ cmake -S App -B App/build -DFTDI_FORCE_USB_FS=ON -DFTDI_EXTRA_INTF=NONE
 cmake --build App/build -j 8
 
 # 4) 恢复默认生产构建
-cmake -S App -B App/build -DFTDI_EXTRA_INTF=NONE -DFTDI_FORCE_USB_FS=OFF -DOC_TEST_MHZ=0
+cmake -S App -B App/build -DFTDI_DEV=FT2232H -DFTDI_EXTRA_INTF=NONE -DFTDI_FORCE_USB_FS=OFF -DUSE_HWSPI=ON -DOC_TEST_MHZ=0 -DDEBUGPRINT_ENABLE=OFF
 cmake --build App/build -j 8
 ```
-
-### 2. 头文件 / 预处理器宏选项
-
-| 宏定义 | 定义位置 | 默认值 | 说明 |
-|---|---|---|---|
-| `FTDI_DEV` | `App/User/usbd_ftdi/ftdi_dev_cfg.h` | `FT2232H` | 切换模拟芯片型号：`FT2232H`（双通道 JTAG+UART，PID `0x6010`）或 `FT232H`（单通道 JTAG，PID `0x6014`） |
-| `USE_HWSPI` | `App/User/usbd_ftdi/ftdi.h`（支持 `-DUSE_HWSPI=0` 覆盖） | `1` | `1` 启用 SPI1+DMA 硬件 JTAG 加速（Mode 0, >=375 kHz, >=4 B）；`0` 退回纯 GPIO Bit-Bang |
-| `DEBUGPRINT_ENABLE` | `App/User/main.h`（支持 `-DDEBUGPRINT_ENABLE=1` 覆盖） | `0` | `1` 开启 USART3 (`PB10`) 调试日志输出；生产构建保持 `0` 避免阻塞 USB/MPSSE |
 
 ## 相关文档与测试套件
 

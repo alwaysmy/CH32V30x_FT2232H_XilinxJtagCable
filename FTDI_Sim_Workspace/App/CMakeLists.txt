@@ -59,34 +59,11 @@ set(CMAKE_CXX_OUTPUT_EXTENSION .o)
 
 project("${PROJECT_NAME}" LANGUAGES C ASM CXX)
 
-# ---------------------------------------------------------------------------
-# User-configurable CMake build options
-# ---------------------------------------------------------------------------
-set(FTDI_EXTRA_INTF "NONE" CACHE STRING "Extra composite USB interface on MI_02: NONE | HID | WINUSB")
-set_property(CACHE FTDI_EXTRA_INTF PROPERTY STRINGS NONE HID WINUSB)
-option(FTDI_FORCE_USB_FS "Force USB Full-Speed (12 Mbps, 64B MPS) on USBHS PHY" OFF)
-set(OC_TEST_MHZ "0" CACHE STRING "Optional MCU overclock frequency in MHz (0=default 144MHz, 168, 192, 216)")
+# Load centralized user-configurable build options (all overridable via -D)
+include("${CMAKE_CURRENT_SOURCE_DIR}/build_options.cmake")
 
 # Use relative path
 add_compile_options(-fmacro-prefix-map=${CMAKE_SOURCE_DIR}=..)
-
-if(FTDI_FORCE_USB_FS)
-    add_compile_definitions(FTDI_FORCE_USB_FS=1)
-endif()
-
-if(NOT OC_TEST_MHZ STREQUAL "0")
-    add_compile_definitions(OC_TEST_MHZ=${OC_TEST_MHZ})
-endif()
-
-if(FTDI_EXTRA_INTF STREQUAL "HID")
-    add_compile_definitions(FTDI_EXTRA_INTF_HID=1)
-elseif(FTDI_EXTRA_INTF STREQUAL "WINUSB")
-    add_compile_definitions(FTDI_EXTRA_INTF_WINUSB=1)
-elseif(NOT FTDI_EXTRA_INTF STREQUAL "NONE")
-    message(FATAL_ERROR "Invalid FTDI_EXTRA_INTF='${FTDI_EXTRA_INTF}'. Expected NONE, HID, or WINUSB.")
-endif()
-
-message(STATUS "FTDI_Sim Build Config: FTDI_EXTRA_INTF=${FTDI_EXTRA_INTF}, FTDI_FORCE_USB_FS=${FTDI_FORCE_USB_FS}, OC_TEST_MHZ=${OC_TEST_MHZ}")
 
 
 set(SRC_FILES 
