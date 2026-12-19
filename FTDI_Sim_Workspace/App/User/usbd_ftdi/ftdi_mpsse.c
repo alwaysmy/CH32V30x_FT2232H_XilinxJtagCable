@@ -975,7 +975,15 @@ int mpsse_execute(uint8_t *req, int req_size)
 				m_len = (m_buf[1]<<8) | m_buf[0];
 				m_len += 1;
 				//TODO:对于8F指令，使用SPI优化发送字节
+#if (FTDI_DEV != FT232H)
+				extern void cdc_uart_poll(uint8_t busid);
+#endif
 				for(int i=0; i<8*m_len; i++){
+#if (FTDI_DEV != FT232H)
+					if ((i & 31) == 0) {
+						cdc_uart_poll(0);
+					}
+#endif
 					set_tck(0);
 					for(int j=0; j<jtag_delay_value; j++){
 						asm volatile ("nop");

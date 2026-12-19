@@ -28,6 +28,7 @@ static struct usbd_endpoint  g_uart_ep_in;
 /* USB OUT -> UART TX 状态 */
 static volatile uint32_t uart_out_len   = 0;
 static volatile uint8_t  uart_out_ready = 0;
+static volatile uint8_t  uart_out_armed = 0;
 static uint16_t utx_rp = 0;
 static uint16_t utx_wp = 0;
 static uint16_t utx_next_rp = 0;
@@ -159,8 +160,9 @@ static void uart_in_submit(uint8_t busid)
 static void cdc_bulk_out_cb(uint8_t busid, uint8_t ep, uint32_t nbytes)
 {
 	(void)ep;
+	uart_out_armed = 0;
 	if (nbytes == 0) {
-		usbd_ep_start_read(busid, g_uart_out_ep, uart_usb_out_buf, g_usb_mps);
+		cdc_uart_out_start(busid);
 		return;
 	}
 	uart_out_len = nbytes;
@@ -212,6 +214,7 @@ void cdc_uart_reset(uint8_t busid)
 	(void)busid;
 	uart_out_ready = 0;
 	uart_out_len = 0;
+	uart_out_armed = 0;
 	uin_fill_idx = 0;
 	*(uint16_t *)&uart_usb_in_buf[0][0] = STATUS_WORD;
 	*(uint16_t *)&uart_usb_in_buf[1][0] = STATUS_WORD;
@@ -224,7 +227,13 @@ void cdc_uart_reset(uint8_t busid)
 
 void cdc_uart_out_start(uint8_t busid)
 {
-	usbd_ep_start_read(busid, g_uart_out_ep, uart_usb_out_buf, g_usb_mps);
+	if (uart_out_armed || uart_out_ready) {
+		return;
+	}
+	uart_out_armed = 1;
+	if (usbd_ep_start_read(busid, g_uart_out_ep, uart_usb_out_buf, g_usb_mps) < 0) {
+		uart_out_armed = 0;
+	}
 }
 
 void cdc_uart_configured(uint8_t busid)
@@ -240,14 +249,21 @@ void cdc_uart_purge(uint8_t purge_rx, uint8_t purge_tx)
 		urx_rp = (uint16_t)((UART_RX_DMA_SIZE - DMA1_Channel6->CNTR) & (UART_RX_DMA_SIZE - 1));
 		*(uint16_t *)&uart_usb_in_buf[uin_fill_idx][0] = STATUS_WORD;
 		uin_fill_len = 2;
+		uart_line_err = 0;
 	}
 	if (purge_tx) {
+		uint8_t was_ready = uart_out_ready;
 		DMA1_Channel7->CFGR = 0;
 		DMA1->INTFCR = DMA1_IT_GL7;
 		utx_dma_busy = 0;
 		utx_rp = 0;
 		utx_wp = 0;
 		utx_next_rp = 0;
+		uart_out_ready = 0;
+		uart_out_len = 0;
+		if (was_ready) {
+			cdc_uart_out_start(0);
+		}
 	}
 }
 
@@ -298,8 +314,10 @@ void cdc_uart_poll(uint8_t busid)
 			utx_wp = (uint16_t)((utx_wp + len) & (UART_TX_RING_SIZE - 1));
 			uart_out_ready = 0;
 			uart_out_len = 0;
-			usbd_ep_start_read(busid, g_uart_out_ep, uart_usb_out_buf, g_usb_mps);
+			cdc_uart_out_start(busid);
 		}
+	} else if (!uart_out_armed) {
+		cdc_uart_out_start(busid);
 	}
 
 	/* 3. 启动下一段 USART2 TX DMA */
@@ -339,6 +357,10 @@ void cdc_uart_poll(uint8_t busid)
 				uart_in_submit(busid);
 				space = (uint16_t)(mps - uin_fill_len);
 			} else {
+				uint16_t rx_used = (uint16_t)((dma_wp - urx_rp) & (UART_RX_DMA_SIZE - 1));
+				if (rx_used >= (UART_RX_DMA_SIZE - 16U)) {
+					uart_line_err |= 0x02U; /* 环形缓冲高水位反压溢出告警 (FTDI OE) */
+				}
 				break;
 			}
 		}

@@ -2,6 +2,14 @@
 
 All notable changes to `FTDI_Sim_Workspace` (CH32V30x FT2232H/FT232H USB-JTAG & UART Emulator) are documented in this file.
 
+## [v1.2.1] - 2026-12-19
+
+### Fixed & Optimized (Audit Closeout)
+- **P0 — EP0 控制请求主循环延迟执行** (`App/User/usbd_ftdi/usbd_ftdi.c`, `App/User/main.c`): 新增 `ftdi_poll_pending_ctrl()`，将 `SIO_RESET`、`SIO_SET_BITMODE`、`SIO_SET_BAUDRATE`、`SIO_SET_DATA` 从 USB EP0 ISR 移至主循环统一执行，彻底消除与在途 `mpsse_execute()` / SPI1 DMA / USART2 DMA 的并发竞态。
+- **P1 — JTAG OUT Ping-Pong 2×512 B 双缓冲提速** (`App/User/usbd_ftdi/usbd_ftdi.c`): 升级 `jtag_req_buf[2][512]`，接收回调立即向另一块空闲缓冲发起下一笔 OUT 接收，实现 USB 与 SPI1 DMA 流水线重叠；HelloFPGA-7020 4.05 MB `.bit` 烧录耗时由 1,268 ms 降至 **1,101 ms (~29.40 Mbps，12.9× vs Bit-Bang)**。
+- **P1 — 串口溢出告警与长 `0x8F` 间隙轮询** (`App/User/usbd_ftdi/cdc_uart.c`, `ftdi_mpsse.c`): 新增 `uart_out_armed` 自动重试、`cdc_uart_purge()` 同步释放暂停的 OUT 端点、2 KB 环形缓冲高水位反压软件 `OE (0x02)` 告警，以及 `0x8F` 长时钟循环内每 32 bit 轮询一次 `cdc_uart_poll(0)`。
+- **P1/P2 — Bootloader 与参数钳位加固** (`Bootloader/User/main.c`, `App/User/usbd_ftdi/usbd_ftdi.c`): `Bootloader` 按键/`End_Flag` 跳转前统一校验 `is_app_valid()`，`IAP_2_APP()` 改为先关 `USBHS`/`USBFS` NVIC 并清 pending 再关外设时钟；`SIO_SET_LATENCY_TIMER` 钳位最小值 `1 ms`。
+
 ## [v1.2.0] - 2026-12-19
 
 ### Added

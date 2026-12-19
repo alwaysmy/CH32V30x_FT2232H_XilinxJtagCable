@@ -189,10 +189,14 @@ const struct usb_descriptor FTlink_descriptor = {
 
 /************************************需要用户修改******************************************/
 volatile uint16_t g_usb_mps = USB_PACKET_SIZE;
-static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t jtag_req_buf[JTAG_OUT_SIZE];
+static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t jtag_req_buf[2][JTAG_OUT_SIZE];
 static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t jtag_resp_buf[2][JTAG_IN_BUF_SIZE];
 static volatile uint32_t jtag_req_size = 0;
-static volatile uint8_t  jtag_out_ready = 0;
+static volatile uint8_t  jtag_out_rx_idx = 0;
+static volatile uint8_t  jtag_out_rd_idx = 0;
+static volatile uint32_t jtag_out_len[2] = {0, 0};
+static volatile uint8_t  jtag_out_full[2] = {0, 0};
+static volatile uint8_t  jtag_out_armed = 0;
 static volatile uint8_t  jtag_fill_idx = 0;
 volatile int jtag_resp_size = 2;
 volatile int jtag_write_busy = 0;
@@ -304,13 +308,25 @@ void ftdev_init()
 
 static void jtag_out_start(uint8_t busid)
 {
-	usbd_ep_start_read(busid, JTAG_OUT_EP, jtag_req_buf, g_usb_mps);
+	if (jtag_out_armed || jtag_out_full[jtag_out_rx_idx]) {
+		return;
+	}
+	jtag_out_armed = 1;
+	if (usbd_ep_start_read(busid, JTAG_OUT_EP, jtag_req_buf[jtag_out_rx_idx], g_usb_mps) < 0) {
+		jtag_out_armed = 0;
+	}
 }
 
 static void jtag_init(void)
 {
 	jtag_req_size = 0;
-	jtag_out_ready = 0;
+	jtag_out_rx_idx = 0;
+	jtag_out_rd_idx = 0;
+	jtag_out_len[0] = 0;
+	jtag_out_len[1] = 0;
+	jtag_out_full[0] = 0;
+	jtag_out_full[1] = 0;
+	jtag_out_armed = 0;
 	jtag_fill_idx = 0;
 	*(uint16_t *)&jtag_resp_buf[0][0] = STATUS_WORD;
 	*(uint16_t *)&jtag_resp_buf[1][0] = STATUS_WORD;
@@ -365,18 +381,26 @@ static void jtag_in_submit(uint8_t busid, uint8_t wait_if_busy)
 	dbg_endp_config = *(volatile uint32_t *)(0x40023400 + 0x10);
 }
 
-// USB主机发送结束回调函数（JTAG EP 读出结束）
+// USB主机发送结束回调函数（JTAG EP 读出结束，Ping-Pong 双缓冲立即启动下一笔接收）
 static void jtag_out_callback(uint8_t busid, uint8_t ep, uint32_t nbytes)
 {
 	(void)ep;
 	dbg_cnt_out++;
+	jtag_out_armed = 0;
 	if (nbytes == 0) {
 		/* OUT ZLP 必须立即重新挂读，防止端点永久失效 */
 		jtag_out_start(busid);
 		return;
 	}
+	uint8_t idx = jtag_out_rx_idx;
+	jtag_out_len[idx] = nbytes;
 	jtag_req_size = nbytes;
-	jtag_out_ready = 1;
+	jtag_out_full[idx] = 1;
+	jtag_out_rx_idx = (uint8_t)(idx ^ 1U);
+	/* 若另一块缓冲空闲，立即发起下一次 USB OUT 接收，实现与 SPI1 DMA 流水线重叠 */
+	if (!jtag_out_full[jtag_out_rx_idx]) {
+		jtag_out_start(busid);
+	}
 }
 
 // USB主机接收结束回调(JTAG EP回传结束)
@@ -436,17 +460,30 @@ void jtag_write_bulk(const uint8_t *src, int len)
 extern volatile int m_state;
 void jtag_handle(void)
 {
-	if (!jtag_out_ready) {
+	uint8_t idx = jtag_out_rd_idx;
+	if (!jtag_out_full[idx]) {
+		NVIC_DisableIRQ(USBHS_IRQn);
+		if (!jtag_out_armed && !jtag_out_full[jtag_out_rx_idx]) {
+			jtag_out_start(0);
+		}
+		NVIC_EnableIRQ(USBHS_IRQn);
 		return;
 	}
 	dbg_cnt_handle++;
-	uint32_t len = jtag_req_size;
-	jtag_req_size = 0;
-	jtag_out_ready = 0;
+	uint32_t len = jtag_out_len[idx];
 	if (len > 0) {
-		mpsse_execute(jtag_req_buf, (int)len);
+		mpsse_execute(jtag_req_buf[idx], (int)len);
 	}
-	jtag_out_start(0);
+	jtag_out_len[idx] = 0;
+	jtag_out_rd_idx = (uint8_t)(idx ^ 1U);
+
+	/* 释放当前缓冲并原子检查是否需立即发起下一次 USB OUT 接收 */
+	NVIC_DisableIRQ(USBHS_IRQn);
+	jtag_out_full[idx] = 0;
+	if (!jtag_out_armed && !jtag_out_full[jtag_out_rx_idx]) {
+		jtag_out_start(0);
+	}
+	NVIC_EnableIRQ(USBHS_IRQn);
 }
 
 
@@ -475,6 +512,90 @@ void ftdi_timer_handle(void)
 
 static volatile uint8_t  pending_reset_mode = 0; /* 1: system reset, 2: jump to bootloader */
 static volatile u64      pending_reset_deadline = 0;
+
+/* EP0 状态变更控制请求延迟到主循环执行，彻底消除 USB ISR 与主循环 DMA/状态机并发竞态 */
+#define CTRL_PEND_JTAG_RESET_SIO  (1U << 0)
+#define CTRL_PEND_JTAG_PURGE_RX   (1U << 1)
+#define CTRL_PEND_JTAG_PURGE_TX   (1U << 2)
+#define CTRL_PEND_JTAG_BITMODE    (1U << 3)
+#define CTRL_PEND_UART_RESET_SIO  (1U << 4)
+#define CTRL_PEND_UART_PURGE_RX   (1U << 5)
+#define CTRL_PEND_UART_PURGE_TX   (1U << 6)
+#define CTRL_PEND_UART_BAUD       (1U << 7)
+#define CTRL_PEND_UART_DATA       (1U << 8)
+
+static volatile uint32_t pending_ctrl_mask = 0;
+static volatile uint8_t  pending_jtag_bitmode = 0;
+#if (FTDI_DEV != FT232H)
+static volatile uint32_t pending_uart_baud = 115200;
+static volatile uint8_t  pending_uart_databits = 8;
+static volatile uint8_t  pending_uart_parity = 0;
+static volatile uint8_t  pending_uart_stopbits = 0;
+#endif
+
+void ftdi_poll_pending_ctrl(void)
+{
+	if (!pending_ctrl_mask) {
+		return;
+	}
+	NVIC_DisableIRQ(USBHS_IRQn);
+	uint32_t mask = pending_ctrl_mask;
+	pending_ctrl_mask = 0;
+	uint8_t  jtag_bm = pending_jtag_bitmode;
+#if (FTDI_DEV != FT232H)
+	uint32_t u_baud = pending_uart_baud;
+	uint8_t  u_db   = pending_uart_databits;
+	uint8_t  u_par  = pending_uart_parity;
+	uint8_t  u_sb   = pending_uart_stopbits;
+#endif
+	NVIC_EnableIRQ(USBHS_IRQn);
+
+	if (mask & CTRL_PEND_JTAG_RESET_SIO) {
+		ftdevs[0].timeout = time_ms + DEFAULT_FTDI_LATENCY_TIMER;
+		NVIC_DisableIRQ(USBHS_IRQn);
+		jtag_init();
+		mpsse_reset();
+		jtag_out_start(0);
+		NVIC_EnableIRQ(USBHS_IRQn);
+	} else {
+		if (mask & CTRL_PEND_JTAG_PURGE_RX) {
+			*(uint16_t *)&jtag_resp_buf[jtag_fill_idx][0] = STATUS_WORD;
+			jtag_resp_size = 2;
+		}
+		if (mask & CTRL_PEND_JTAG_PURGE_TX) {
+			mpsse_reset();
+		}
+	}
+	if (mask & CTRL_PEND_JTAG_BITMODE) {
+		mpsse_reset();
+		if (jtag_bm == 0x02U) {
+			jtag_setup();
+		} else {
+			jtag_exit();
+		}
+	}
+#if (FTDI_DEV != FT232H)
+	if (mask & CTRL_PEND_UART_RESET_SIO) {
+		ftdevs[1].timeout = time_ms + DEFAULT_FTDI_LATENCY_TIMER;
+		cdc_uart_purge(1, 1);
+		cdc_uart_reset(0);
+		cdc_uart_out_start(0);
+	} else {
+		if (mask & CTRL_PEND_UART_PURGE_RX) {
+			cdc_uart_purge(1, 0);
+		}
+		if (mask & CTRL_PEND_UART_PURGE_TX) {
+			cdc_uart_purge(0, 1);
+		}
+	}
+	if (mask & CTRL_PEND_UART_BAUD) {
+		cdc_uart_set_baudrate(u_baud);
+	}
+	if (mask & CTRL_PEND_UART_DATA) {
+		cdc_uart_set_data(u_db, u_par, u_sb);
+	}
+#endif
+}
 
 void ftdi_poll_pending_reset(void)
 {
@@ -566,45 +687,33 @@ int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8
 		USB_LOG_INFO("SIO_RESET_REQUEST: type %02x request %02x, value %04x, index %04x, length %04x\n",
 			setup->bmRequestType, setup->bRequest, setup->wValue, setup->wIndex, setup->wLength);
 
-		if(setup->wValue==0){ //Reset SIO
-			ftdevs[port-1].timeout = time_ms + DEFAULT_FTDI_LATENCY_TIMER;
-			if(port==1){
-				/* D2XX 在 SIO_RESET 前后会发 CLEAR_FEATURE(HALT) 取消在途 IN，需同步复位收发状态并重新挂读 OUT */
-				jtag_init();
-				mpsse_reset();
-				jtag_out_start(busid);
+		if (setup->wValue == 0) { // Reset SIO（延迟到主循环执行，避免打断在途 DMA/状态机）
+			if (port == 1) {
+				pending_ctrl_mask |= CTRL_PEND_JTAG_RESET_SIO;
 			}
 #if (FTDI_DEV != FT232H)
-			else if(port==2){
-				cdc_uart_purge(1, 1);
-				cdc_uart_reset(busid);
-				cdc_uart_out_start(busid);
+			else if (port == 2) {
+				pending_ctrl_mask |= CTRL_PEND_UART_RESET_SIO;
 			}
 #endif
-		}
-		else if (setup->wValue==1) { //Purge RX buffer
-			if(port==1){
-				*(uint16_t *)&jtag_resp_buf[jtag_fill_idx][0] = STATUS_WORD;
-				jtag_resp_size = 2;
+		} else if (setup->wValue == 1) { // Purge RX buffer
+			if (port == 1) {
+				pending_ctrl_mask |= CTRL_PEND_JTAG_PURGE_RX;
 			}
 #if (FTDI_DEV != FT232H)
-			else if(port==2){
-				cdc_uart_purge(1, 0);
+			else if (port == 2) {
+				pending_ctrl_mask |= CTRL_PEND_UART_PURGE_RX;
 			}
 #endif
-		}
-		else if(setup->wValue==2){ //Purge TX buffer
-			if(port==1){
-				mpsse_reset();
+		} else if (setup->wValue == 2) { // Purge TX buffer
+			if (port == 1) {
+				pending_ctrl_mask |= CTRL_PEND_JTAG_PURGE_TX;
 			}
 #if (FTDI_DEV != FT232H)
-			else if(port==2){
-				cdc_uart_purge(0, 1);
+			else if (port == 2) {
+				pending_ctrl_mask |= CTRL_PEND_UART_PURGE_TX;
 			}
 #endif
-		}
-		else{
-			/*error*/
 		}
 		break;
 	case SIO_SET_MODEM_CTRL_REQUEST:
@@ -619,7 +728,7 @@ int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8
 		USB_LOG_INFO("SIO_SET_BAUDRATE_REQUEST: type %02x request %02x, value %04x, index %04x, length %04x\n",
 			setup->bmRequestType, setup->bRequest, setup->wValue, setup->wIndex, setup->wLength);
 #if (FTDI_DEV != FT232H)
-		if(port==2){
+		if (port == 2) {
 			static const uint8_t frac8[8] = {0, 4, 2, 1, 3, 5, 6, 7};
 			uint32_t divisor   = (uint32_t)(setup->wValue & 0x3FFFU);
 			uint32_t frac_code = (uint32_t)(((setup->wValue >> 14) & 3U) | (((setup->wIndex >> 8) & 1U) << 2));
@@ -634,7 +743,8 @@ int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8
 				uint32_t denom = divisor * 8U + frac8[frac_code];
 				baud = (denom > 0U) ? ((base_clk * 8U + denom / 2U) / denom) : 115200U;
 			}
-			cdc_uart_set_baudrate(baud);
+			pending_uart_baud = baud;
+			pending_ctrl_mask |= CTRL_PEND_UART_BAUD;
 		}
 #endif
 		break;
@@ -642,16 +752,16 @@ int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8
 		USB_LOG_INFO("SIO_SET_DATA_REQUEST: type %02x request %02x, value %04x, index %04x, length %04x\n",
 			setup->bmRequestType, setup->bRequest, setup->wValue, setup->wIndex, setup->wLength);
 #if (FTDI_DEV != FT232H)
-		if(port==2){
+		if (port == 2) {
 			/**
 			 * D0-D7 databits  BITS_7=7, BITS_8=8
 			 * D8-D10 parity   NONE=0, ODD=1, EVEN=2, MARK=3, SPACE=4
 			 * D11-D12         STOP_BIT_1=0, STOP_BIT_15=1, STOP_BIT_2=2
 			 **/
-			uint8_t databits = (uint8_t)(setup->wValue & 0xFFU);
-			uint8_t parity   = (uint8_t)((setup->wValue >> 8) & 0x07U);
-			uint8_t stopbits = (uint8_t)((setup->wValue >> 11) & 0x03U);
-			cdc_uart_set_data(databits, parity, stopbits);
+			pending_uart_databits = (uint8_t)(setup->wValue & 0xFFU);
+			pending_uart_parity   = (uint8_t)((setup->wValue >> 8) & 0x07U);
+			pending_uart_stopbits = (uint8_t)((setup->wValue >> 11) & 0x03U);
+			pending_ctrl_mask |= CTRL_PEND_UART_DATA;
 		}
 #endif
 		break;
@@ -671,10 +781,15 @@ int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8
 			setup->bmRequestType, setup->bRequest, setup->wValue, setup->wIndex, setup->wLength);
 		break;
 	case SIO_SET_LATENCY_TIMER_REQUEST:
+		{
 			USB_LOG_INFO("SIO_SET_LATENCY_TIMER_REQUEST: type %02x request %02x, value %04x, index %04x, length %04x\n",
-			setup->bmRequestType, setup->bRequest, setup->wValue, setup->wIndex, setup->wLength);
-		ftdevs[port-1].latency_timer = setup->wValue;
-
+				setup->bmRequestType, setup->bRequest, setup->wValue, setup->wIndex, setup->wLength);
+			uint8_t lat = (uint8_t)(setup->wValue & 0xFFU);
+			if (lat < 1U) {
+				lat = 1U;
+			}
+			ftdevs[port-1].latency_timer = lat;
+		}
 		break;
 	case SIO_GET_LATENCY_TIMER_REQUEST:
 			USB_LOG_INFO("SIO_GET_LATENCY_TIMER_REQUEST: type %02x request %02x, value %04x, index %04x, length %04x\n",
@@ -685,14 +800,12 @@ int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8
 	case SIO_SET_BITMODE_REQUEST:
 		USB_LOG_INFO("SIO_SET_BITMODE_REQUEST: type %02x request %02x, value %04x, index %04x, length %04x\n",
 			setup->bmRequestType, setup->bRequest, setup->wValue, setup->wIndex, setup->wLength);
-		int mode = setup->wValue>>8;
-		ftdevs[port-1].bitmode = mode;
-		if(port==1){
-			mpsse_reset();
-			if(mode==0x02){
-				jtag_setup();
-			}else{
-				jtag_exit();
+		{
+			uint8_t mode = (uint8_t)(setup->wValue >> 8);
+			ftdevs[port-1].bitmode = mode;
+			if (port == 1) {
+				pending_jtag_bitmode = mode;
+				pending_ctrl_mask |= CTRL_PEND_JTAG_BITMODE;
 			}
 		}
 		break;

@@ -46,10 +46,19 @@ extern u8 End_Flag;
  *
  * @return  none
  */
+static int is_app_valid(void)
+{
+    uint32_t app_entry = *(volatile uint32_t *)USER_FLASH_Base;
+    return (app_entry != 0xE339E339U && app_entry != 0xFFFFFFFFU && app_entry != 0x00000000U);
+}
+
 void IAP_2_APP(void)
 {
-    USBHS_Device_Init( DISABLE );
     NVIC_DisableIRQ( USBHS_IRQn );
+    NVIC_ClearPendingIRQ( USBHS_IRQn );
+    NVIC_DisableIRQ( USBFS_IRQn );
+    NVIC_ClearPendingIRQ( USBFS_IRQn );
+    USBHS_Device_Init( DISABLE );
     USBHSD->HOST_CTRL=0x00;
     USBHSD->CONTROL=0x00;
     USBHSD->INT_EN=0x00;
@@ -72,7 +81,6 @@ void IAP_2_APP(void)
     RCC_AHBPeriphClockCmd(RCC_AHBPeriph_USBHS, DISABLE);
     RCC_AHBPeriphClockCmd(RCC_AHBPeriph_USBFS, DISABLE);
     Delay_Ms(10);
-    NVIC_DisableIRQ(USBFS_IRQn);
     NVIC_EnableIRQ(Software_IRQn);
     NVIC_SetPendingIRQ(Software_IRQn);
 }
@@ -116,16 +124,13 @@ int main(void)
         goto bootloader_cfg;
     }
 #if UPGRADE_MODE == UPGRADE_MODE_COMMAND
+    if (is_app_valid())
     {
-        uint32_t app_entry = *(volatile uint32_t *)USER_FLASH_Base;
-        if (app_entry != 0xE339E339U && app_entry != 0xFFFFFFFFU && app_entry != 0x00000000U)
-        {
-            IAP_2_APP();
-            while(1);
-        }
+        IAP_2_APP();
+        while(1);
     }
 #elif UPGRADE_MODE == UPGRADE_MODE_IO
-    if(BTN_Check() == 0)
+    if(BTN_Check() == 0 && is_app_valid())
     {
         IAP_2_APP();
         while(1);
@@ -157,7 +162,7 @@ bootloader_cfg:
         IWDG_ReloadCounter();
 
 // #if UPGRADE_MODE == UPGRADE_MODE_COMMAND
-        if (End_Flag||BTN_Check() == 0)
+        if ((End_Flag || BTN_Check() == 0) && is_app_valid())
          {
             IAP_2_APP();
             while(1);

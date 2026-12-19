@@ -14,7 +14,7 @@
 | **基线验证 & IDCODE** | `tests/test_idcode_d2xx.py` | **PASS** | 准确识别 `ARM DAP 0x4BA00477` + `PL 0x23727093`，与原版固件行为一致 |
 | **USB/MPSSE 协议全项** | `tests/test_usb_mpsse_suite.py` | **PASS** | EEPROM CRC16、Latency Timer (1~255 ms)、Bitmode、GPIO `0x81/0x83`、Bad Command `0xFA` 全通过 |
 | **SPI1 DMA 跨包旁路测试** | `tests/test_jtag_bypass_spi.py` | **PASS** | 64 KB 超长指令跨 512 B USB 包零拷贝移位回读 100% 一致 |
-| **Vivado 2018.3 & 2023.1 烧录** | `tests/vivado_reg_test.tcl` / `vivado_36m_test.tcl` | **PASS** | 36 MHz 下 4.05 MB bitstream 烧录仅 **1.268 s (~25.52 Mbps)**，较 Bit-Bang 提速 **11.2×** |
+| **Vivado 2018.3 & 2023.1 烧录** | `tests/vivado_reg_test.tcl` / `vivado_36m_test.tcl` | **PASS** | 36 MHz + Ping-Pong OUT 双缓冲下 4.05 MB bitstream 烧录最快 **1.101 s (~29.40 Mbps)**，较 Bit-Bang 提速 **12.9×** |
 | **Vivado ILA + VIO 在线调试** | `tests/vivado_ila_vio_test.tcl` | **PASS** | VIO 多模式写读 (`0xA5/0x3C/0xF0/0x5A`) 100% 匹配，ILA 1024 采样点完整捕获 |
 | **Zynq PS ARM DAP / XSDB** | `tests/xsdb_ps_test.tcl` | **PASS** | 识别 Cortex-A9 #0/#1、OCM 读写校验、PS 寄存器回读全通过 |
 | **JTAG 频率上限与超频扫描** | `tests/run_oc_sweep.ps1` | **PASS** | 实测无误码上限 **36 MHz (`144 MHz / 4`)**；42/48/54/72 MHz 边界失效特征完整记录 |

@@ -508,6 +508,9 @@ int main(void)
     m_state = MPSSE_IDLE;
 
 	while(1){
+        // 优先在主循环上下文消化 EP0 挂起的状态变更控制请求，消除 ISR 并发竞态
+        extern void ftdi_poll_pending_ctrl(void);
+        ftdi_poll_pending_ctrl();
         // 按照ms计时
 		soft_timer_task(); 
         // Latency Timer 独立于 MPSSE 状态机，避免 Efinity 等不发 0x87 的上位机发生饥饿

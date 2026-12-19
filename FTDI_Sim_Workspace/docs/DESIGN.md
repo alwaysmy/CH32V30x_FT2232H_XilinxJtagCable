@@ -89,12 +89,12 @@ CH32V307 在默认 144 MHz 主频下，APB2 = 144 MHz，SPI1 支持 `/2, /4, /8,
 
 **核心瓶颈定位**：
 1. **单缓冲 USB OUT 引起的微帧 NAK 间隔（主瓶颈，占 ~75% 额外开销）**：
-   当前 `jtag_req_buf[512]` 为**单缓冲**。固件必须在 `mpsse_execute()` 完整执行完 `spi1_dma_burst()`（约 114 µs 同步等待）之后，才调用 `jtag_out_start(0)` 重新武装 EP1 OUT。由于 USB 2.0 HS 微帧周期为 125 µs，SPI 执行期间主机发来的下一个 Bulk OUT 令牌均收到 NAK，重武装后常需等待下一个微帧调度窗口，形成约 30~40 µs 的总线空窗。
+   早期 `jtag_req_buf[512]` 为**单缓冲**时，固件必须在 `mpsse_execute()` 完整执行完 `spi1_dma_burst()`（约 114 µs 同步等待）之后，才调用 `jtag_out_start(0)` 重新发起 EP1 OUT 接收。由于 USB 2.0 HS 微帧周期为 125 µs，SPI 执行期间主机发来的下一个 Bulk OUT 令牌均收到 NAK，重新发起接收后常需等待下一个微帧调度窗口，形成约 30~40 µs 的总线空窗。
 2. **SPI DMA 轮询循环内的 `cdc_uart_poll(0)` 与主循环开销（次瓶颈）**：
    `spi1_dma_burst()` 等待 DMA 完成期间反复调用 `cdc_uart_poll(0)` 以防止高波特率串口溢流，叠加单包状态机入口分发开销，引入数微秒延迟。
 3. **Vivado 上位机事务开销**：`program_hw_devices` 本身包含前导 IR/DR 配置、状态轮询与 `DONE` 校验。
 
-**后续提速路线**：将 `jtag_req_buf` 升级为 **2×512 B Ping-Pong 双缓冲**，在 `jtag_out_cb` 收到包后立即翻转并重新武装另一块 OUT 缓冲，使下一包的 USB 传输与当前包的 SPI1 DMA 移位完全流水线重叠，预计可将 36 MHz 有效吞吐从 25.5 Mbps 提升至 **31~33 Mbps**（逼近 36 MHz 物理线速）。
+**优化效果（v1.2.1 已落地）**：已将 `jtag_req_buf` 升级为 **2×512 B Ping-Pong 双缓冲**，在 `jtag_out_callback` 收到包后立即翻转并向另一块空闲缓冲提交下一次 OUT 接收请求，使下一包的 USB 传输与当前包的 SPI1 DMA 移位完全流水线重叠；36 MHz 下 4.05 MB `.bit` 烧录实测进一步提速至 **1,101 ms (~29.40 Mbps，较 Bit-Bang 提速 12.9×)**。
 
 ### 3.4 GPIO 状态回读 (`0x81` / `0x83`) 校验机制说明
 部分上位机（如 Xilinx Vivado / Digilent Adept 驱动识别、Efinity `hiftdi` 初始化）在建立 MPSSE 连接后会发送 `0x80`/`0x82` 配置方向与电平，再通过 `0x81` (`GET_DATA_BITS_LOW`) / `0x83` (`GET_DATA_BITS_HIGH`) 回读引脚状态以检测目标板 `VREF`、线缆类型或复用引脚电平。
@@ -147,15 +147,15 @@ CH32V307 默认主频 144 MHz 且 `SetSysClockTo144_HSE()` 将 APB1 (PCLK1) 配�
 
 ---
 
-## 7. 独立代码审查与已知边角问题 (DeepSeek + Kimi 双审)
+## 7. 独立代码审查与边角问题闭环 (DeepSeek + Kimi 双审)
 
-针对 `usbd_ftdi.c`、`ftdi_mpsse.c`、`cdc_uart.c` 与 `Bootloader/User/main.c` 完成双模型独立静态审计，按优先级归档后续迭代待办：
+针对 `usbd_ftdi.c`、`ftdi_mpsse.c`、`cdc_uart.c` 与 `Bootloader/User/main.c` 完成双模型独立静态审计，主要问题均已在 v1.2.1 闭环：
 
-| 级别 | 位置 | 问题描述 | 建议修复方向 |
+| 级别 | 位置 | 问题描述 | 状态与修复方案 |
 |---|---|---|---|
-| **P0** | `usbd_ftdi.c:569-698` | `usbd_ftdi_vendor_handler()` 在 USB EP0 中断上下文直接调用 `jtag_init()` / `mpsse_reset()` / `cdc_uart_reset()` / `usart2_apply_config()`，若主循环正处于 `mpsse_execute()` 或 `spi1_dma_burst()`，存在状态机与 DMA 并发竞态风险 | 参照 `ftdi_poll_pending_reset()` 机制，将所有状态变更类 Vendor 请求通过挂起标志延迟到主循环执行 |
-| **P1** | `usbd_ftdi.c:437-449`, `ftdi_mpsse.c:462-534` | `jtag_req_buf[512]` 单缓冲 + `spi1_dma_burst()` 同步等待，导致每 512 B 包约 42 µs 额外微帧空窗（36 MHz 实测 25.52 Mbps） | 升级为 `2×512 B` Ping-Pong OUT 双缓冲，接收完成即提前武装下一包，实现 USB 与 SPI1 DMA 流水线重叠 |
-| **P1** | `cdc_uart.c:324-343` | 6 Mbps 串口在主机停读或 JTAG 长时间阻塞（如超长 `0x8F` / 低频 Bit-Bang）时，2 KB 环形 RX DMA 存在静默覆盖且未记录软件溢出；`STATR` 标志清除依赖下一次 DMA 读 `DATAR`，无新字节到达时可能重复上报 | 在环形缓冲满/接近满时置位软件 `ORE` 标志并计入 `uart_line_err`；长耗时 `0x8F`/Bit-Bang 循环中间隙调用 `cdc_uart_poll(0)` |
-| **P1** | `ftdi_mpsse.c:525` | SPI1 Mode-0 突发结束后将 TCK 停在低电平，而 Mode-1 Bit-Bang (`0x2C`/`0x24`) 假设 TCK 空闲为高，混用时首 bit 存在建立/保持风险 | 跟踪记录 TCK 空闲电平，或在切入 Mode-1 Bit-Bang 前同步极性 |
-| **P1** | `Bootloader/User/main.c:160` | Bootloader 主循环检测到按键或 `End_Flag` 时直接调用 `IAP_2_APP()`，未复检 `USER_FLASH_Base` 固件有效性 | 跳转前复用启动阶段的 `app_entry` 合法性校验 |
-| **P2** | `usbd_ftdi.c:673`, `cdc_uart.c`, `Bootloader/User/main.c:73-75` | `SIO_SET_LATENCY_TIMER` 未钳位 `wValue == 0`；`cdc_uart_purge()` 未清除挂起的 `uart_out_ready`；`usbd_ep_start_read()` 返回值未检查；`IAP_2_APP()` 先关 USBFS 时钟再关 `NVIC_DisableIRQ(USBFS_IRQn)` | 补充参数钳位、清标志、返回值检查并调整关闭顺序（先关 NVIC 并清 pending，再关外设时钟） |
+| **P0** | `usbd_ftdi.c:569-698` | `usbd_ftdi_vendor_handler()` 在 USB EP0 中断上下文直接调用状态复位/串口重配，存在与主循环 DMA/状态机并发竞态 | **已修复 (v1.2.1)**：新增 `ftdi_poll_pending_ctrl()`，所有状态变更请求延迟到主循环原子消化 |
+| **P1** | `usbd_ftdi.c:437-449`, `ftdi_mpsse.c:462-534` | `jtag_req_buf[512]` 单缓冲 + `spi1_dma_burst()` 同步等待，导致每 512 B 包约 42 µs 额外微帧空窗 | **已修复 (v1.2.1)**：升级为 `2×512 B` Ping-Pong OUT 双缓冲，实测 36 MHz 烧录提速至 **1,101 ms (29.40 Mbps)** |
+| **P1** | `cdc_uart.c:324-343`, `ftdi_mpsse.c:974` | 6 Mbps 串口在主机停读或超长 `0x8F` 阻塞时 2 KB 环形 DMA 存在静默覆盖风险 | **已修复 (v1.2.1)**：新增高水位软件 `OE (0x02)` 告警、`uart_out_armed` 自动重试及 `0x8F` 内每 32 bit 间隙轮询 |
+| **P1** | `ftdi_mpsse.c:525` | SPI1 Mode-0 突发结束后将 TCK 停在低电平，若直接切 Mode-1 Bit-Bang (`0x2C`/`0x24`) 需保证空闲极性 | **按规范保持**：FTDI AN108 要求上位机切 Mode-1 前先通过 `0x80` 设置 TCK 空闲高电平，避免固件擅自插入额外时钟沿 |
+| **P1** | `Bootloader/User/main.c:160` | Bootloader 主循环按键或 `End_Flag` 跳转前未复检 `USER_FLASH_Base` 固件有效性 | **已修复 (v1.2.1)**：抽取 `is_app_valid()` 在启动与主循环跳转前统一校验 |
+| **P2** | `usbd_ftdi.c:673`, `cdc_uart.c`, `Bootloader/User/main.c:73-75` | `SIO_SET_LATENCY_TIMER` 未钳位 `0`；`cdc_uart_purge()` 未释放暂停的 OUT 端点；`IAP_2_APP()` 先关 USBFS 时钟再关 NVIC | **已修复 (v1.2.1)**：延迟定时器钳位 `>=1 ms`、`purge_tx` 同步恢复 OUT 接收、`IAP_2_APP()` 先关 NVIC 并清 pending 再关外设时钟 |
