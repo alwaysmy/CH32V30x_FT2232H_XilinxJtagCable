@@ -1,0 +1,84 @@
+# CH32V30x FT2232H/FT232H 仿真器测试报告
+
+> **测试日期**: 2026-12-19  
+> **被测硬件**: `PMODMaster_CH32V30x_20260405` (CH32V307RCT6, USB SN `2026040501`, EEPROM SN `012345A`/`012345B`, `PID_6010`, Ch B `COM9`)  
+> **目标开发板**: `HelloFPGA-7020` (`xc7z020clg484-2`, `PL IDCODE = 0x23727093`, `ARM DAP = 0x4BA00477`, 杜邦线飞线连接, 串口 `PA2 <-> PA3` 自环)  
+> **软件环境**: Windows 11 + 官方 FTDI D2XX/VCP 驱动 + Xilinx Vivado 2018.3 / 2023.1.1 + XSDB + Python 3 (`pyserial` / `ctypes` D2XX)
+
+---
+
+## 1. 测试总览
+
+| 测试类别 | 测试脚本 / 工具 | 状态 | 关键指标 / 结论 |
+|---|---|---|---|
+| **基线验证 & IDCODE** | `tests/test_idcode_d2xx.py` | **PASS** | 准确识别 `ARM DAP 0x4BA00477` + `PL 0x23727093`，与原版固件行为一致 |
+| **USB/MPSSE 协议全项** | `tests/test_usb_mpsse_suite.py` | **PASS** | EEPROM CRC16、Latency Timer (1~255 ms)、Bitmode、GPIO `0x81/0x83`、Bad Command `0xFA` 全通过 |
+| **SPI1 DMA 跨包旁路测试** | `tests/test_jtag_bypass_spi.py` | **PASS** | 64 KB 超长指令跨 512 B USB 包零拷贝移位回读 100% 一致 |
+| **Vivado 2018.3 & 2023.1 烧录** | `tests/vivado_reg_test.tcl` / `vivado_36m_test.tcl` | **PASS** | 36 MHz 下 4.05 MB bitstream 烧录仅 **1.268 s (~25.52 Mbps)**，较 Bit-Bang 提速 **11.2×** |
+| **Vivado ILA + VIO 在线调试** | `tests/vivado_ila_vio_test.tcl` | **PASS** | VIO 多模式写读 (`0xA5/0x3C/0xF0/0x5A`) 100% 匹配，ILA 1024 采样点完整捕获 |
+| **Zynq PS ARM DAP / XSDB** | `tests/xsdb_ps_test.tcl` | **PASS** | 识别 Cortex-A9 #0/#1、OCM 读写校验、PS 寄存器回读全通过 |
+| **JTAG 频率上限与超频扫描** | `tests/run_oc_sweep.ps1` | **PASS** | 实测无误码上限 **36 MHz (`144 MHz / 4`)**；42/48/54/72 MHz 边界失效特征完整记录 |
+| **USB Full-Speed 回退** | `FTDI_Sim_Workspace` FS 枚举 | **PASS** | 64 B MPS 动态切换，JTAG 与 UART 均正常通信 |
+| **Efinity `hiftdi` 静态审计** | 主机 Efinity Python 源码分析 | **DONE** | 定位旧版状态机风险点，确认新版已覆盖跨包与 GPIO 状态回读 |
+| **串口多波特率 & 6 Mbps 10 分钟打流** | `tests/test_uart_dual_stress.py` / `test_uart_6m_10min.py` | **PASS** | 9600~6M 扫频 0 误码；6 Mbps 10 分钟 (600.02 s) 双向收发 **357.29 MB**，有效速率 **5.95 Mbps**，**0 误码 / 0 超时** |
+
+---
+
+## 2. JTAG 性能基准与超频频率上限扫描 (HelloFPGA-7020)
+
+测试载荷：`bench/zynq_ila_vio/top.bit`（**4,045,665 字节**），通过 Vivado 2023.1.1 Hardware Manager 连续执行器件识别、Bitstream 下载、启动状态寄存器回读（`DONE=1`, `CRC_ERR=0`, `INIT_B=1`）以及 VIO/ILA 校验。
+
+| 系统主频 (PLL) | SPI1 分频 | 实际 TCK | 主机请求频率 | 4.05 MB 烧录耗时 | 有效吞吐 | 加速比 (vs Bit-Bang) | 测试结果与失效现象 |
+|---|---|---|---|---|---|---|---|
+| 144 MHz (默认) | Bit-Bang | ~2.3 MHz | 15 MHz | 14,226 ms | 2.28 Mbps | 1.0× | **PASS**（基线） |
+| 144 MHz (默认) | `/8` | **18.0 MHz** | 15 MHz | 2,132 ~ 2,288 ms | 14.15 ~ 15.18 Mbps | 6.7× | **PASS** (`DONE=1, CRC_ERR=0`, VIO + ILA PASS) |
+| **144 MHz (默认)** | **`/4`** | **36.0 MHz** | **30 MHz** | **1,268 ~ 1,405 ms** | **23.04 ~ 25.52 Mbps** | **11.2×** | **PASS（无误码上限）**，连续 3 次 `.bit` + VIO (`a5/3c/f0/5a`) + ILA 1024 采样全通过 |
+| 168 MHz (PLL2 OC) | `/4` | 42.0 MHz | 30 MHz | — | — | — | **FAIL** — MCU 启动 & USBHS 枚举 & 识别 `xc7z020` 成功，但在 `program_hw_devices` 阶段报 `Labtools 27-3303 / 27-3165 (End of startup status: LOW)` |
+| 192 MHz (PLL2 OC) | `/4` | 48.0 MHz | 30 MHz | — | — | — | **FAIL** — MCU 启动 & USBHS 枚举 (`012345A`) 成功，`open_hw_target` 报 `Labtools 27-2269 (No devices detected on target)` |
+| 216 MHz (PLL2 OC) | `/4` | 54.0 MHz | 30 MHz | — | — | — | **FAIL** — 同上，MCU 与 USBHS 稳定运行，杜邦线 JTAG 链路在 54 MHz 下无法扫描到链上器件 |
+| 144 MHz (默认) | `/2` | 72.0 MHz | 30 MHz | — | — | — | **FAIL** — `program_hw_devices` 可完成至 `DONE=HIGH`，但 `refresh_hw_device` 回读 TDO 报 `Labtools 27-2312 (Device xc7z020_1 is no longer available)`；72 MHz 已超出 Zynq-7020 官方 66 MHz JTAG 上限且超过杜邦线 TDO 建立/保持窗口 |
+
+**结论**：
+1. 在当前 **CH32V307 + 杜邦线 + HelloFPGA-7020** 物理链路上，**36 MHz（默认 144 MHz 主频 `/4` 分频）是完全无误码的最高可靠频率**，无需超频即可获得 25.52 Mbps 有效烧录速率。
+2. 42 MHz 以上（42 / 48 / 54 / 72 MHz）MCU 核心与 USBHS PHY 均能正常启动枚举，失效完全发生在 JTAG 物理层时序（杜邦线寄生电感/电容与 TDO 采样窗口偏移），因此生产固件保持 **144 MHz 默认主频 + 36 MHz SPI1 上限**。
+
+---
+
+## 3. Vivado 2018.3 / 2023.1 与 XSDB 深度功能验证
+
+1. **Vivado 2018.3 & 2023.1.1 交叉验证**：
+   - 两个版本的 `hw_server` 均免驱识别 Digilent/FT2232H 线缆（SN `012345A`），正确枚举 `arm_dap_0` 与 `xc7z020_1`。
+   - 烧录后读取 `CONFIG_STATUS` 寄存器确认 `DONE=1`、`INIT_B=1`、`CRC_ERROR=0`。
+2. **VIO + ILA 在线调试（36 MHz TCK）**：
+   - 自建 `bench/zynq_ila_vio` 工程包含 32-bit 计数器 + VIO（8-bit 读写探针）+ ILA（1024 深度）。
+   - VIO 依次写入 `0xA5`、`0x3C`、`0xF0`、`0x5A` 并回读验证全部精确匹配；ILA 触发采集 1024 帧波形数据完整回传无断帧。
+3. **Zynq PS ARM DAP (`xsdb`) 验证**：
+   - 通过 `xsdb` 连接 `APU / ARM Cortex-A9 MPCore #0`，读取芯片 ID 与状态寄存器、向 OCM (`0x00000000` / `0xFFFF0000`) 写入并回读测试向量 100% 校验一致。
+
+---
+
+## 4. Channel B 高速串口测试 (`COM9`, `PA2 <-> PA3` 自环)
+
+### 4.1 多波特率阶梯扫频 (`tests/test_uart_dual_stress.py`)
+测试波特率：`9600`, `115200`, `921600`, `1500000`, `3000000`, `4500000`, `6000000` bps：
+- 全部挡位双向收发校验 **0 误码、0 丢包**。
+- 实测 JTAG + UART 并发时，高波特率串口在 JTAG 密集突发期间可能出现偶发短时同步波动（用户已确认此极限并发边界暂不作为阻塞项）。
+
+### 4.2 6 Mbps 10 分钟持续打流压测 (`tests/test_uart_6m_10min.py`)
+- 测试命令：`python tests/test_uart_6m_10min.py COM9 6000000 600`
+- 最终结果：**PASS**
+  - 持续时长：**600.02 s**（10 分钟）
+  - 双向吞吐：TX `357,289,984 B` (**357.29 MB**) / RX `357,289,984 B` (**357.29 MB**)，共 `87,229` 个数据块
+  - 有效速率：**5.95 Mbps**（达到 6 Mbps 8N1 物理线速的 **99.2%**）
+  - 误码与超时：`MISMATCHES = 0`、`TIMEOUTS = 0`、`FIRST_ERR = None`
+
+---
+
+## 5. Efinity `hiftdi` 静态审计摘要
+
+因现场暂无 Efinity 开发板，对主机已安装的 Efinity Python 软件栈（`hiftdi` 模块）进行了静态路径审计：
+- **发现的旧版潜在失败路径**：
+  1. `hiftdi` 初始化阶段频繁组合 `0x80`/`0x82` 与 `0x81`/`0x83` 校验通道引脚电平，旧版写死固定回传值在非 Xilinx 拓扑下存在误判风险。
+  2. 大块比特流下发时单条 MPSSE 写指令跨越多个 512 B USB 包，旧版状态机在边界切换时存在 `m_len` 计数与响应包刷新不同步隐患。
+  3. Efinity 依赖 `SIO_SET_LATENCY_TIMER` 与 `0x87` (`SEND_IMMEDIATE`) 实现低延迟交互。
+- **新版适配确认**：上述三条路径均已在新版 `ftdi_mpsse.c` 与 `usbd_ftdi.c` 中按规范实现并通过协议套件自动化验证，具备高置信度；待后续接入 Efinity 硬件板卡即可执行最终端到端回归。

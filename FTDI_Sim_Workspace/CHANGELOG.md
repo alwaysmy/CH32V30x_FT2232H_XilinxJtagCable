@@ -1,0 +1,26 @@
+# Changelog
+
+All notable changes to `FTDI_Sim_Workspace` (CH32V30x FT2232H/FT232H USB-JTAG & UART Emulator) are documented in this file.
+
+## [v1.2.0] - 2026-12-19
+
+### Added
+- **36 MHz SPI1 DMA 硬件加速挡位** (`App/User/usbd_ftdi/ftdi_mpsse.c`): 放开 `144 MHz / 4 = 36 MHz` SPI1 分频，支持单条最高 64 KB MPSSE 移位指令跨 512 B USB OUT 包零拷贝流式进入 DMA1_Ch3/Ch2，HelloFPGA-7020 (4.05 MB `.bit`) 烧录耗时降至 **1.268 s (~25.52 Mbps，较 Bit-Bang 提速 11.2×)**。
+- **Channel B 串口硬件错误检测与 FTDI Line Status 上报** (`App/User/usbd_ftdi/cdc_uart.c`): 在 `cdc_uart_poll()` 中监测 `USART2->STATR` (`ORE/PE/FE/NE`)，并按 FTDI 协议映射至 2 字节状态头 (`0x02/0x04/0x08`) 上报主机驱动。
+- **USB Full-Speed (12 Mbps) 完整双速回退** (`App/User/usbd_ftdi/usbd_ftdi.c`): 补齐 FS/HS 配置描述符、Device Qualifier 与 Other Speed Configuration 描述符，支持运行时按 `g_usb_mps` (512/64) 动态封包。
+- **Latency Timer (`0x09`/`0x0A`) 与 `0x87` Send Immediate 完整适配** (`App/User/usbd_ftdi/usbd_ftdi.c`): 支持 1~255 ms 动态延迟定时器与即时刷新。
+- **可选超频测试桩 (`#ifdef OC_TEST_MHZ`)** (`App/User/system_ch32v30x.c`): 支持 168 / 192 / 216 MHz PLL2 超频频率扫描（默认未定义，零影响）。
+- **自动化验证测试套件与文档**:
+  - 新增 `docs/DESIGN.md`、`docs/TEST_REPORT.md`、`CHANGELOG.md`。
+  - 新增 `tests/vivado_36m_test.tcl`、`tests/vivado_ila_vio_test.tcl`、`tests/xsdb_ps_test.tcl`、`tests/run_oc_sweep.ps1`、`tests/test_usb_mpsse_suite.py`、`tests/test_jtag_bypass_spi.py`、`tests/test_uart_6m_10min.py`。
+  - 自建 Zynq-7020 PL 验证工程 `bench/zynq_ila_vio`（含 VIO + ILA）。
+
+### Changed
+- **历史工程归档整理**: 将仓库原有杂项固件工程目录 `1_Fw/` (4.19 GB) 整体移入 `_legacy_archive/1_Fw/` 并在 `.gitignore` 中排除，同步忽略编译产物与 Vivado 临时日志。
+- **GPIO 状态回读 (`0x81`/`0x83`) 真实化**: 移除旧版硬编码魔数返回值，改为维护真实引脚方向/电平状态并与 SPI1 引脚复用动态切换解耦。
+
+### Verified
+- Vivado 2018.3 & Vivado 2023.1.1：器件扫描、Bitstream 烧录 (`DONE=1, CRC_ERR=0`)、VIO 多向量写读、ILA 1024 采样点捕获全部通过。
+- XSDB / ARM DAP：Zynq-7020 PS Cortex-A9 识别与 OCM 读写校验通过。
+- 频率上限扫描：确认 HelloFPGA-7020 杜邦线无误码上限为 **36 MHz**（42/48/54/72 MHz 实测均在目标 JTAG 时序阶段失效）。
+- 串口压测：9600 bps ~ 6 Mbps 扫频 0 误码；6 Mbps 10 分钟 (600.02 s) 持续打流双向收发 **357.29 MB**（87,229 chunks，有效速率 **5.95 Mbps**），**0 误码、0 超时**（见 `docs/TEST_REPORT.md`）。

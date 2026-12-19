@@ -1,0 +1,25 @@
+重大发现——Trenz wiki 确认了 AMD 的 FTDI JTAG 引脚定义，和 Mira-42 的假设不一样：
+
+EEPROM dump（完整）
+字段	值
+VID / PID	0x0403 / 0x6011（FT4232H）
+Manufacturer / Description / Serial	空
+CBUS0-15	全 0
+UA 大小	174 字节
+UA 内容	"JX" + "Xilinx" + "U50C FT4232H"
+是不是 Vivado 初始化的？
+大概率是：Trenz 官方 wiki 明确——Vivado 2022.2 起 AMD 允许用户用 AMD License 把 FTDI 设备编程成 JTAG 下载器（UG908 的 "Programming FTDI Devices for Vivado Hardware Manager Support"）。UA 区的 "Xilinx" 标识与这个流程吻合，CBUS 全 0 也符合（AMD 的 JTAG 不用 CBUS）。
+
+AMD 配置的引脚（关键，和标准 MPSSE 不同）
+Trenz wiki 给出 AMD 的 FT4232H JTAG 引脚：
+
+ADBUS	功能
+ADBUS0	TCK
+ADBUS1	TDI
+ADBUS2	TDO
+ADBUS3	TMS
+ADBUS4	VCCO_TAG_ON（需输入高/浮空，否则 JTAG 禁用）
+ADBUS6	FTDI_PROG_B（可选）
+标准 MPSSE 是 ADBUS1=TMS、ADBUS2=TDI、ADBUS3=TDO——AMD 把 TDI/TDO/TMS 重排了。这解释了 Mira-42 的 MPSSE 工具为什么 BYPASS 能过、IDCODE 错位：TMS/TDI/TDO 三根线接错了。
+
+Mira-42 现在按 AMD 的引脚映射（bit-bang，ADBUS0=TCK、1=TDI、2=TDO、3=TMS，ADBUS4 高）重试。同时检查 JTAGBoundaryScanner 的驱动是 MPSSE 还是 bit-bang——如果是 MPSSE，它也会错位。

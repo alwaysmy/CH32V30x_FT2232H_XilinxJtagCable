@@ -1,0 +1,5 @@
+CH32_sim_FT232_basicInit_openocd CH32模拟，这个使用FT232_test.cfg测试，能正确读出idcode
+efinity_reflash_ch32simft232  CH32模拟，这个使用易灵思下载工具刷新的时候抓包，模式为SPI,可以看出 idcode其实已经读出了。。。。
+
+efinity_reflash_ch32simft232_JTAG  CH32模拟，这个使用易灵思下载工具切换到JTA模式的时候抓包,没有成功读出IDCODE
+ft232_ok则是真实的ft232扫描的时候抓包过程，读出了idcode

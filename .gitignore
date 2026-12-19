@@ -3,4 +3,24 @@
 # *.elf*
 # *.hex
 *.pcapng
+其他文档/
 obj/
+开发文档/
+# Legacy archived projects (kept locally for traceability)
+_legacy_archive/
+
+# Build & Vivado intermediates
+FTDI_Sim_Workspace/App/build/
+FTDI_Sim_Workspace/Bootloader/build/
+FTDI_Sim_Workspace/bench/*/p/
+FTDI_Sim_Workspace/bench/*/proj/
+FTDI_Sim_Workspace/.Xil/
+FTDI_Sim_Workspace/.mcp-trash/
+webtalk*.jou
+webtalk*.log
+.mcp-trash/
+.Xil/
+__pycache__/
+*.jou
+*.log
+*.str

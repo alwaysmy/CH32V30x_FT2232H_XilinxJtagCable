@@ -1,0 +1,827 @@
+
+
+#include "main.h"
+
+#include "usbd_core.h"
+#include "cdc_uart.h"
+#include "ftdi.h"
+#include "usbd_ftdi.h"
+#include "ftdi_mpsse.h"
+#include "flash.h"
+#include "iap.h"
+
+extern void soft_timer_task(void);
+
+
+// #define USBD_LANGID_STRING 1033
+
+/*!< endpoint address */
+#define JTAG_IN_EP  0x81
+#define JTAG_OUT_EP 0x02
+#define JTAG_INTF   0
+#define JTAG_INTERFACE_SIZE (9 + 7 + 7)
+
+
+#define UART_IN_EP  0x83
+#define UART_OUT_EP 0x04
+#define UART_INT_EP 0x85
+#define UART_INTF   1
+#define UART_INTERFACE_SIZE (9 + 7 + 7)
+
+// #define STRING_DESC_LINES 4  //这个根据描述符行数来调整 //没用上，用函数去数了
+
+#if FTDI_DEV==FT232H
+	//TODO:我记得之前可以让驱动识别FT232的同时加第二个interface的，现在会报错不匹配，先关掉吧,应该也不影响用2232开另一个端点
+	#define INTF_NUM        1
+	#define USB_CONFIG_SIZE (9 + JTAG_INTERFACE_SIZE)
+#elif FTDI_DEV==FT2232H||FTDI_DEV==FT4232H
+	#define INTF_NUM        2
+	#define USB_CONFIG_SIZE (9 + JTAG_INTERFACE_SIZE + UART_INTERFACE_SIZE)
+#endif
+
+
+// #define USB_PACKET_SIZE CONFIG_USBDEV_MSC_MAX_BUFSIZE
+
+// #define JTAG_OUT_SIZE  USB_PACKET_SIZE
+// #define JTAG_IN_SIZE   USB_PACKET_SIZE*8 
+/* OUT 必须严格按单包 MPS(512B/64B) 挂读，否则整包边界会死等下一包；IN 使用 2×1024B 乒乓双缓冲 */
+#define JTAG_OUT_SIZE     USB_PACKET_SIZE
+#define JTAG_IN_BUF_SIZE  1024
+/*--------------------------------用户定义描述符开始--------------------------*/
+static const uint8_t device_descriptor[] = {
+    USB_DEVICE_DESCRIPTOR_INIT(USB_2_0, 0x00, 0x00, 0x00, USBD_VID, USBD_PID, USBD_BCDD, 0x01),//0x900是232H,这里程序实际上应该有问题，如果是232H,驱动只会加载一个端口，pid需要修改为6014,这里bcdDevice应该是0x700否则认为FT2232D，0x400还是2232D,0x600是232R
+};
+
+static const uint8_t hs_config_descriptor[] = {
+	USB_CONFIG_DESCRIPTOR_INIT(USB_CONFIG_SIZE, INTF_NUM, 1, USB_CONFIG_BUS_POWERED, USBD_MAX_POWER),
+
+ 	/* Interface 0 : JTAG */
+	USB_INTERFACE_DESCRIPTOR_INIT(JTAG_INTF, 0, 2, 0xFF, 0xFF, 0xFF, 2),
+	USB_ENDPOINT_DESCRIPTOR_INIT(JTAG_IN_EP,  USB_ENDPOINT_TYPE_BULK, USB_HS_PACKET_SIZE, 0x00),
+	USB_ENDPOINT_DESCRIPTOR_INIT(JTAG_OUT_EP, USB_ENDPOINT_TYPE_BULK, USB_HS_PACKET_SIZE, 0x00),
+
+	#if FTDI_DEV==FT2232H||FTDI_DEV==FT4232H
+	/* Interface 1 : UART */
+	USB_INTERFACE_DESCRIPTOR_INIT(UART_INTF, 0, 2, 0xFF, 0xFF, 0xFF, 4),
+	USB_ENDPOINT_DESCRIPTOR_INIT(UART_IN_EP,  USB_ENDPOINT_TYPE_BULK, USB_HS_PACKET_SIZE, 0x00),
+	USB_ENDPOINT_DESCRIPTOR_INIT(UART_OUT_EP, USB_ENDPOINT_TYPE_BULK, USB_HS_PACKET_SIZE, 0x00)
+	#endif
+};
+
+static const uint8_t fs_config_descriptor[] = {
+	USB_CONFIG_DESCRIPTOR_INIT(USB_CONFIG_SIZE, INTF_NUM, 1, USB_CONFIG_BUS_POWERED, USBD_MAX_POWER),
+
+ 	/* Interface 0 : JTAG (Full-Speed 64B MPS fallback) */
+	USB_INTERFACE_DESCRIPTOR_INIT(JTAG_INTF, 0, 2, 0xFF, 0xFF, 0xFF, 2),
+	USB_ENDPOINT_DESCRIPTOR_INIT(JTAG_IN_EP,  USB_ENDPOINT_TYPE_BULK, USB_FS_PACKET_SIZE, 0x00),
+	USB_ENDPOINT_DESCRIPTOR_INIT(JTAG_OUT_EP, USB_ENDPOINT_TYPE_BULK, USB_FS_PACKET_SIZE, 0x00),
+
+	#if FTDI_DEV==FT2232H||FTDI_DEV==FT4232H
+	/* Interface 1 : UART (Full-Speed 64B MPS fallback) */
+	USB_INTERFACE_DESCRIPTOR_INIT(UART_INTF, 0, 2, 0xFF, 0xFF, 0xFF, 4),
+	USB_ENDPOINT_DESCRIPTOR_INIT(UART_IN_EP,  USB_ENDPOINT_TYPE_BULK, USB_FS_PACKET_SIZE, 0x00),
+	USB_ENDPOINT_DESCRIPTOR_INIT(UART_OUT_EP, USB_ENDPOINT_TYPE_BULK, USB_FS_PACKET_SIZE, 0x00)
+	#endif
+};
+
+static const uint8_t hs_other_speed_descriptor[] = {
+	USB_OTHER_SPEED_CONFIG_DESCRIPTOR_INIT(USB_CONFIG_SIZE, INTF_NUM, 1, USB_CONFIG_BUS_POWERED, USBD_MAX_POWER),
+
+	USB_INTERFACE_DESCRIPTOR_INIT(JTAG_INTF, 0, 2, 0xFF, 0xFF, 0xFF, 2),
+	USB_ENDPOINT_DESCRIPTOR_INIT(JTAG_IN_EP,  USB_ENDPOINT_TYPE_BULK, USB_FS_PACKET_SIZE, 0x00),
+	USB_ENDPOINT_DESCRIPTOR_INIT(JTAG_OUT_EP, USB_ENDPOINT_TYPE_BULK, USB_FS_PACKET_SIZE, 0x00),
+
+	#if FTDI_DEV==FT2232H||FTDI_DEV==FT4232H
+	USB_INTERFACE_DESCRIPTOR_INIT(UART_INTF, 0, 2, 0xFF, 0xFF, 0xFF, 4),
+	USB_ENDPOINT_DESCRIPTOR_INIT(UART_IN_EP,  USB_ENDPOINT_TYPE_BULK, USB_FS_PACKET_SIZE, 0x00),
+	USB_ENDPOINT_DESCRIPTOR_INIT(UART_OUT_EP, USB_ENDPOINT_TYPE_BULK, USB_FS_PACKET_SIZE, 0x00)
+	#endif
+};
+
+static const uint8_t fs_other_speed_descriptor[] = {
+	USB_OTHER_SPEED_CONFIG_DESCRIPTOR_INIT(USB_CONFIG_SIZE, INTF_NUM, 1, USB_CONFIG_BUS_POWERED, USBD_MAX_POWER),
+
+	USB_INTERFACE_DESCRIPTOR_INIT(JTAG_INTF, 0, 2, 0xFF, 0xFF, 0xFF, 2),
+	USB_ENDPOINT_DESCRIPTOR_INIT(JTAG_IN_EP,  USB_ENDPOINT_TYPE_BULK, USB_HS_PACKET_SIZE, 0x00),
+	USB_ENDPOINT_DESCRIPTOR_INIT(JTAG_OUT_EP, USB_ENDPOINT_TYPE_BULK, USB_HS_PACKET_SIZE, 0x00),
+
+	#if FTDI_DEV==FT2232H||FTDI_DEV==FT4232H
+	USB_INTERFACE_DESCRIPTOR_INIT(UART_INTF, 0, 2, 0xFF, 0xFF, 0xFF, 4),
+	USB_ENDPOINT_DESCRIPTOR_INIT(UART_IN_EP,  USB_ENDPOINT_TYPE_BULK, USB_HS_PACKET_SIZE, 0x00),
+	USB_ENDPOINT_DESCRIPTOR_INIT(UART_OUT_EP, USB_ENDPOINT_TYPE_BULK, USB_HS_PACKET_SIZE, 0x00)
+	#endif
+};
+
+static const uint8_t device_quality_descriptor[] = {
+    ///////////////////////////////////////
+    /// device qualifier descriptor
+    ///////////////////////////////////////
+    0x0a,
+    USB_DESCRIPTOR_TYPE_DEVICE_QUALIFIER,
+    0x00,
+    0x02,
+    0x00,
+    0x00,
+    0x00,
+    0x40,
+    0x01,
+    0x00,
+}; //0x0a, USB_DESCRIPTOR_TYPE_DEVICE_QUALIFIER, 0x00, 0x02, 0x00, 0x00, 0x00, 0x40, 0x01, 0x00,
+
+// 字符串描述符。 注意：不要修改Manufacturer,否则Xilinx Vivado不认设备。
+static const char *string_descriptors[] = {
+    (const char[]){ 0x09, 0x04 }, /* Langid */
+    "Xilinx",                  /* Manufacturer */
+    "FTLINK JTAG",         		/* Product */
+    "2026040501",                 /* Serial Number (PMODMaster, 避免与旧A7板 2025100501 冲突) */
+	#if FTDI_DEV==FT232H
+		
+	#elif FTDI_DEV==FT2232H||FTDI_DEV==FT4232H
+	"FTLINK UART",				/* Product */
+	#endif
+
+};
+/*--------------------------用户定义描述符结束-------------------------------------------------------------*/
+static const uint8_t *device_descriptor_callback(uint8_t speed)
+{
+    return device_descriptor;
+}
+
+static const uint8_t *config_descriptor_callback(uint8_t speed)
+{
+    if (speed == USB_SPEED_HIGH) {
+        return hs_config_descriptor;
+    }
+    return fs_config_descriptor;
+}
+
+static const uint8_t *device_quality_descriptor_callback(uint8_t speed)
+{
+    return device_quality_descriptor;
+}
+
+static const uint8_t *other_speed_descriptor_callback(uint8_t speed)
+{
+    if (speed == USB_SPEED_HIGH) {
+        return hs_other_speed_descriptor;
+    }
+    return fs_other_speed_descriptor;
+}
+
+static const char *string_descriptor_callback(uint8_t speed, uint8_t index)
+{
+	uint8_t descriptor_count = sizeof(string_descriptors) / sizeof(string_descriptors[0]);
+    if (index >= descriptor_count) {   
+        return NULL;
+    }
+    return string_descriptors[index];
+}
+
+const struct usb_descriptor FTlink_descriptor = {
+    .device_descriptor_callback = device_descriptor_callback,
+    .config_descriptor_callback = config_descriptor_callback,
+    .device_quality_descriptor_callback = device_quality_descriptor_callback,
+    .other_speed_descriptor_callback = other_speed_descriptor_callback,
+    .string_descriptor_callback = string_descriptor_callback
+};
+
+
+
+/************************************需要用户修改******************************************/
+volatile uint16_t g_usb_mps = USB_PACKET_SIZE;
+static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t jtag_req_buf[JTAG_OUT_SIZE];
+static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t jtag_resp_buf[2][JTAG_IN_BUF_SIZE];
+static volatile uint32_t jtag_req_size = 0;
+static volatile uint8_t  jtag_out_ready = 0;
+static volatile uint8_t  jtag_fill_idx = 0;
+volatile int jtag_resp_size = 2;
+volatile int jtag_write_busy = 0;
+
+static void jtag_out_callback(uint8_t busid,uint8_t ep, uint32_t nbytes);
+static void jtag_in_callback(uint8_t busid,uint8_t ep, uint32_t nbytes);
+int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8_t **data, uint32_t *len);
+
+static struct usbd_endpoint jtag_out_ep = {
+	.ep_addr = JTAG_OUT_EP,
+	.ep_cb = jtag_out_callback
+};
+
+static struct usbd_endpoint jtag_in_ep = {
+	.ep_addr = JTAG_IN_EP,
+	.ep_cb = jtag_in_callback
+};
+
+struct usbd_interface jtag_intf;
+// struct usbd_interface jtag_intf = {
+// 	.vendor_handler = usbd_ftdi_vendor_handler,
+// 	.intf_num = 0
+// };
+
+//TODO:这样写会更好
+typedef void (*ep_write)(uint8_t busid, const uint8_t ep, uint8_t *data, uint32_t data_len);
+typedef void (*ep_read)(uint8_t busid, const uint8_t ep, uint8_t *data, uint32_t data_len);
+typedef struct {
+	u8 state;
+	u8 div; 
+	u8 ctrl;
+}mpsse;
+typedef struct {
+	u8 bitmode; // 当前端口的bitmode
+	u8 latency_timer;  //当前端口的超时值
+	u8 current_time;  //当前端口的运行时间（距离上次超时）
+	mpsse mpsse_engine; //当前端口的MPSSE
+	struct usbd_endpoint ep_in;
+	struct usbd_endpoint ep_out;
+	struct usbd_interface ftdi_intf;
+	ep_write ep_write;
+	ep_read ep_read;
+}ftdi_port;
+
+
+// 下面是现在的写法
+typedef struct {
+	u8 bitmode;
+	u8 latency_timer; //这个值在D2XX Programmer’s Guide说明了范围为2-255//TODO:但是这里处理的时候有个+1,但是个别傻逼程序会发送255，这里会溢出，就还是用16bit
+	u64 timeout;
+	//TODO:MPSSE状态机状态也应该放在这里面,根据宏定义判断有几个MPSSE
+}FTDEV;
+
+FTDEV ftdevs[2];
+
+/* 运行时调试计数器 */
+volatile u32 dbg_cnt_flush       = 0;  // jtag_flush_resp 调用
+volatile u32 dbg_cnt_flush_to    = 0;  // flush 超时
+volatile u32 dbg_cnt_flush_ok    = 0;  // flush 正常完成
+volatile u32 dbg_cnt_in_start    = 0;  // usbd_ep_start_write 调用
+volatile u32 dbg_cnt_in_fail     = 0;  // usbd_ep_start_write 失败
+volatile u32 dbg_cnt_out         = 0;  // jtag_out_callback 触发
+volatile u32 dbg_cnt_handle      = 0;  // jtag_handle 执行
+volatile u32 dbg_cnt_resp_full   = 0;  // 响应缓冲区满
+volatile u32 dbg_cnt_timer_fire  = 0;  // 超时传输触发
+
+/* EP1 IN 硬件寄存器快照（usbd_ep_start_write 后立即捕获） */
+volatile u32 dbg_ep1_tx_ctrl = 0;
+volatile u32 dbg_ep1_tx_len  = 0;
+volatile u32 dbg_ep1_tx_dma  = 0;
+volatile u32 dbg_ep1_rx_dma  = 0;
+volatile u32 dbg_ep1_max_len = 0;
+volatile u32 dbg_endp_config = 0;
+volatile u32 dbg_buf_mode    = 0;
+
+/* ISR 内统计计数器（弱定义，便于在干净的 CherryUSB_Fork 下直接链接） */
+__attribute__((weak)) volatile uint32_t dbg_cnt_isr_in = 0;
+__attribute__((weak)) volatile uint32_t dbg_cnt_isr_out = 0;
+static uint8_t dbg_diag_buf[96];       // 诊断请求回复缓冲区
+//TODO:改进列表,参考ftdi_sio.c内的说明
+// typedef struct {
+// 	//enum ftdi_chip_type chip_type; //不需要动态切换ftdi设备，这里就不定义芯片类型了。
+// 	int baud_case;
+// 	int custom_divsior;
+// 	char prev_status;
+// 	char transmit_empty;/* If transmitter is empty or not */
+// 	int bitmode;
+// 	u8 latency_timer; //这个值在D2XX Programmer’s Guide说明了范围为2-255//TODO:但是这里处理的时候有个+1，不知道会不会溢出。。。得看驱动发出来是多少，得试一下
+// 	u64 timeout;
+// 	//TODO:MPSSE状态机状态也应该放在这里面,根据宏定义判断有几个MPSSE
+// }ftdi_dev;
+
+void ftdev_init()
+{
+    ftdevs[0].bitmode = 0;  //TODO:这个没用上，目前是写死的
+	ftdevs[0].latency_timer = 16;
+	ftdevs[0].timeout = 0;
+
+	#if FTDI_DEV==FT232H
+	//TODO:我记得之前可以让驱动识别FT232的同时加第二个interface的，现在会报错不匹配，先关掉吧,应该也不影响用2232开另一个端点
+	#elif FTDI_DEV==FT2232H||FTDI_DEV==FT4232H
+		ftdevs[1].bitmode = 0;  //TODO:这个没用上，目前是写死的		
+		ftdevs[1].timeout = 0;
+		ftdevs[1].latency_timer = 16;
+	#endif
+}
+
+/******************************************************************************/
+
+static void jtag_out_start(uint8_t busid)
+{
+	usbd_ep_start_read(busid, JTAG_OUT_EP, jtag_req_buf, g_usb_mps);
+}
+
+static void jtag_init(void)
+{
+	jtag_req_size = 0;
+	jtag_out_ready = 0;
+	jtag_fill_idx = 0;
+	*(uint16_t *)&jtag_resp_buf[0][0] = STATUS_WORD;
+	*(uint16_t *)&jtag_resp_buf[1][0] = STATUS_WORD;
+	jtag_resp_size = 2;
+	jtag_write_busy = 0;
+}
+
+static void jtag_in_submit(uint8_t busid, uint8_t wait_if_busy)
+{
+	if (jtag_write_busy) {
+		if (!wait_if_busy) {
+			return;
+		}
+		/* 等待上一笔 IN 完成，期间必须推进 soft_timer_task() 与 Ch B UART 轮询 */
+		u64 deadline = time_ms + 200;
+		while (jtag_write_busy && time_ms < deadline) {
+			soft_timer_task();
+#if (FTDI_DEV != FT232H)
+			cdc_uart_poll(0);
+#endif
+		}
+		if (jtag_write_busy) {
+			dbg_cnt_flush_to++;
+			/* 主机停止读 IN 时放弃本次填充缓冲，不覆盖正在 DMA 中的缓冲 */
+			*(uint16_t *)&jtag_resp_buf[jtag_fill_idx][0] = STATUS_WORD;
+			jtag_resp_size = 2;
+			return;
+		}
+	}
+
+	uint8_t tx_idx = jtag_fill_idx;
+	int tx_len = jtag_resp_size;
+	jtag_fill_idx ^= 1;
+	*(uint16_t *)&jtag_resp_buf[jtag_fill_idx][0] = STATUS_WORD;
+	jtag_resp_size = 2;
+
+	jtag_write_busy = 1;
+	dbg_cnt_in_start++;
+	int ret = usbd_ep_start_write(busid, JTAG_IN_EP, jtag_resp_buf[tx_idx], (uint32_t)tx_len);
+	if (ret < 0) {
+		dbg_cnt_in_fail++;
+		jtag_write_busy = 0;
+		return;
+	}
+	dbg_cnt_flush_ok++;
+
+	/* 快照 EP1 IN 硬件寄存器状态 */
+	dbg_ep1_tx_ctrl = *(volatile uint8_t  *)(0x40023400 + 0xDE);
+	dbg_ep1_tx_len  = *(volatile uint16_t *)(0x40023400 + 0xDC);
+	dbg_ep1_tx_dma  = *(volatile uint32_t *)(0x40023400 + 0x5C);
+	dbg_ep1_max_len = *(volatile uint16_t *)(0x40023400 + 0x9C);
+	dbg_endp_config = *(volatile uint32_t *)(0x40023400 + 0x10);
+}
+
+// USB主机发送结束回调函数（JTAG EP 读出结束）
+static void jtag_out_callback(uint8_t busid, uint8_t ep, uint32_t nbytes)
+{
+	(void)ep;
+	dbg_cnt_out++;
+	if (nbytes == 0) {
+		/* OUT ZLP 必须立即重新挂读，防止端点永久失效 */
+		jtag_out_start(busid);
+		return;
+	}
+	jtag_req_size = nbytes;
+	jtag_out_ready = 1;
+}
+
+// USB主机接收结束回调(JTAG EP回传结束)
+static void jtag_in_callback(uint8_t busid, uint8_t ep, uint32_t nbytes)
+{
+	(void)busid;
+	(void)ep;
+	(void)nbytes;
+	jtag_write_busy = 0;
+	ftdevs[0].timeout = time_ms + ftdevs[0].latency_timer;
+}
+
+void jtag_flush_resp(uint8_t busid)
+{
+	dbg_cnt_flush++;
+	jtag_in_submit(busid, 1);
+}
+
+void jtag_write(uint8_t byte)
+{
+	uint16_t mps = g_usb_mps;
+	// 每到当前 USB 速率包长边界 (HS=512B, FS=64B) 插入 2 字节 FTDI 状态字
+	if ((jtag_resp_size % mps) == 0) {
+		*(uint16_t *)&jtag_resp_buf[jtag_fill_idx][jtag_resp_size] = STATUS_WORD;
+		jtag_resp_size += 2;
+	}
+	jtag_resp_buf[jtag_fill_idx][jtag_resp_size] = byte;
+	jtag_resp_size += 1;
+
+	if (jtag_resp_size >= (int)(mps * 2U)) {
+		dbg_cnt_resp_full++;
+		jtag_flush_resp(0);
+	}
+}
+
+void jtag_write_bulk(const uint8_t *src, int len)
+{
+	uint16_t mps = g_usb_mps;
+	while (len > 0) {
+		if ((jtag_resp_size % mps) == 0) {
+			*(uint16_t *)&jtag_resp_buf[jtag_fill_idx][jtag_resp_size] = STATUS_WORD;
+			jtag_resp_size += 2;
+		}
+		int pkt_rem = (int)mps - (jtag_resp_size % (int)mps);
+		int chunk = (len < pkt_rem) ? len : pkt_rem;
+		memcpy(&jtag_resp_buf[jtag_fill_idx][jtag_resp_size], src, (size_t)chunk);
+		jtag_resp_size += chunk;
+		src += chunk;
+		len -= chunk;
+		if (jtag_resp_size >= (int)(mps * 2U)) {
+			dbg_cnt_resp_full++;
+			jtag_flush_resp(0);
+		}
+	}
+}
+
+extern volatile int m_state;
+void jtag_handle(void)
+{
+	if (!jtag_out_ready) {
+		return;
+	}
+	dbg_cnt_handle++;
+	uint32_t len = jtag_req_size;
+	jtag_req_size = 0;
+	jtag_out_ready = 0;
+	if (len > 0) {
+		mpsse_execute(jtag_req_buf, (int)len);
+	}
+	jtag_out_start(0);
+}
+
+
+/******************************************************************************/
+void ftdi_timer_handle(void)
+{
+	if (ftdevs[0].timeout) {
+		if (time_ms >= ftdevs[0].timeout) {
+			dbg_cnt_timer_fire++;
+			ftdevs[0].timeout = 0;
+			jtag_in_submit(0, 0);
+		}
+	}
+#if FTDI_DEV==FT232H
+	
+#elif FTDI_DEV==FT2232H||FTDI_DEV==FT4232H
+	if (ftdevs[1].timeout) {
+		if (time_ms >= ftdevs[1].timeout) {
+			ftdevs[1].timeout = 0;
+			cdc_uart_timer_fire(0);
+		}
+	}
+#endif
+
+}
+
+static volatile uint8_t  pending_reset_mode = 0; /* 1: system reset, 2: jump to bootloader */
+static volatile u64      pending_reset_deadline = 0;
+
+void ftdi_poll_pending_reset(void)
+{
+	if (!pending_reset_mode || time_ms < pending_reset_deadline) {
+		return;
+	}
+	uint8_t mode = pending_reset_mode;
+	pending_reset_mode = 0;
+
+	if (mode == 2) {
+		RCC_APB1PeriphClockCmd(RCC_APB1Periph_PWR | RCC_APB1Periph_BKP, ENABLE);
+		PWR_BackupAccessCmd(ENABLE);
+		BKP_WriteBackupRegister(BKP_DR1, SIO_JUMP_BOOTLOADER_MAGIC);
+	}
+	/* 主动断开 USB 并短延时，确保主机检测到干净热拔插 */
+	usbd_deinitialize(0);
+	Delay_Ms(15);
+	APP_2_IAP();
+}
+
+static 	uint16_t eeprom_buf,data_buf;
+int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8_t **data, uint32_t *len)
+{
+
+	int port = setup->wIndex&0xff;
+	if(port < 1 || port > 2)
+		port = 1;
+	*len = 0;
+
+	switch (setup->bRequest) {
+	case SIO_DIAG_REQUEST:
+		{
+			uint32_t *p = (uint32_t*)dbg_diag_buf;
+			p[0]  = dbg_cnt_flush;
+			p[1]  = dbg_cnt_flush_to;
+			p[2]  = dbg_cnt_flush_ok;
+			p[3]  = dbg_cnt_in_start;
+			p[4]  = dbg_cnt_in_fail;
+			p[5]  = dbg_cnt_out;
+			p[6]  = dbg_cnt_handle;
+			p[7]  = dbg_cnt_resp_full;
+			p[8]  = dbg_cnt_timer_fire;
+			p[9]  = jtag_resp_size;
+			p[10] = m_state;
+			p[11] = ftdevs[0].timeout;
+			p[12] = jtag_req_size;
+			p[13] = jtag_write_busy;
+			p[14] = dbg_cnt_isr_in;
+			p[15] = dbg_cnt_isr_out;
+			p[16] = dbg_ep1_tx_ctrl;
+			p[17] = dbg_ep1_tx_len;
+			p[18] = dbg_ep1_tx_dma;
+			p[19] = dbg_ep1_max_len;
+			p[20] = dbg_endp_config;
+			*data = dbg_diag_buf;
+			*len = 84;
+		}
+		break;
+	case SIO_READ_EEPROM_REQUEST:
+		if(setup->wIndex<EEPROM_WORD_LEN){ //直接按照最大值（128）来做也可以兼容的，因为这里索引是主机传输的
+			eeprom_buf = ftdi_eeprom_info[setup->wIndex];
+		}else{
+			eeprom_buf = 0;
+		}
+		*data = (uint8_t*)&eeprom_buf;
+		*len = 2;
+		break;
+	case SIO_WRITE_EEPROM_REQUEST: //不实现
+	case SIO_ERASE_EEPROM_REQUEST:
+		break;
+	case SIO_JUMP_BOOTLOADER_REQUEST:
+		USB_LOG_INFO("SIO_JUMP_BOOTLOADER_REQUEST: value %04x, index %04x\n", setup->wValue, setup->wIndex);
+		if (setup->wValue == SIO_JUMP_BOOTLOADER_MAGIC &&
+			setup->wIndex == SIO_JUMP_BOOTLOADER_MAGIC) {
+			/* 延迟到主循环执行，确保 EP0 Status 阶段先正常 ACK 给主机，且不擦写 Flash */
+			pending_reset_deadline = time_ms + 25;
+			pending_reset_mode = 2;
+		}
+		break;
+	case SIO_SYSTEM_RESET_REQUEST:
+		USB_LOG_INFO("SIO_SYSTEM_RESET_REQUEST: value %04x, index %04x\n", setup->wValue, setup->wIndex);
+		if (setup->wValue == SIO_JUMP_BOOTLOADER_MAGIC &&
+			setup->wIndex == SIO_JUMP_BOOTLOADER_MAGIC) {
+			pending_reset_deadline = time_ms + 25;
+			pending_reset_mode = 1;
+		}
+		break;
+	case SIO_RESET_REQUEST:
+		USB_LOG_INFO("SIO_RESET_REQUEST: type %02x request %02x, value %04x, index %04x, length %04x\n",
+			setup->bmRequestType, setup->bRequest, setup->wValue, setup->wIndex, setup->wLength);
+
+		if(setup->wValue==0){ //Reset SIO
+			ftdevs[port-1].timeout = time_ms + DEFAULT_FTDI_LATENCY_TIMER;
+			if(port==1){
+				/* D2XX 在 SIO_RESET 前后会发 CLEAR_FEATURE(HALT) 取消在途 IN，需同步复位收发状态并重新挂读 OUT */
+				jtag_init();
+				mpsse_reset();
+				jtag_out_start(busid);
+			}
+#if (FTDI_DEV != FT232H)
+			else if(port==2){
+				cdc_uart_purge(1, 1);
+				cdc_uart_reset(busid);
+				cdc_uart_out_start(busid);
+			}
+#endif
+		}
+		else if (setup->wValue==1) { //Purge RX buffer
+			if(port==1){
+				*(uint16_t *)&jtag_resp_buf[jtag_fill_idx][0] = STATUS_WORD;
+				jtag_resp_size = 2;
+			}
+#if (FTDI_DEV != FT232H)
+			else if(port==2){
+				cdc_uart_purge(1, 0);
+			}
+#endif
+		}
+		else if(setup->wValue==2){ //Purge TX buffer
+			if(port==1){
+				mpsse_reset();
+			}
+#if (FTDI_DEV != FT232H)
+			else if(port==2){
+				cdc_uart_purge(0, 1);
+			}
+#endif
+		}
+		else{
+			/*error*/
+		}
+		break;
+	case SIO_SET_MODEM_CTRL_REQUEST:
+		USB_LOG_INFO("SIO_SET_MODEM_CTRL_REQUEST: type %02x request %02x, value %04x, index %04x, length %04x\n",
+			setup->bmRequestType, setup->bRequest, setup->wValue, setup->wIndex, setup->wLength);
+		break;
+	case SIO_SET_FLOW_CTRL_REQUEST:
+		USB_LOG_INFO("SIO_SET_FLOW_CTRL_REQUEST: type %02x request %02x, value %04x, index %04x, length %04x\n",
+			setup->bmRequestType, setup->bRequest, setup->wValue, setup->wIndex, setup->wLength);
+		break;
+	case SIO_SET_BAUDRATE_REQUEST:
+		USB_LOG_INFO("SIO_SET_BAUDRATE_REQUEST: type %02x request %02x, value %04x, index %04x, length %04x\n",
+			setup->bmRequestType, setup->bRequest, setup->wValue, setup->wIndex, setup->wLength);
+#if (FTDI_DEV != FT232H)
+		if(port==2){
+			static const uint8_t frac8[8] = {0, 4, 2, 1, 3, 5, 6, 7};
+			uint32_t divisor   = (uint32_t)(setup->wValue & 0x3FFFU);
+			uint32_t frac_code = (uint32_t)(((setup->wValue >> 14) & 3U) | (((setup->wIndex >> 8) & 1U) << 2));
+			uint32_t hispd     = (setup->wIndex & 0x0200U) ? 1U : 0U;
+			uint32_t base_clk  = hispd ? 12000000U : 3000000U;
+			uint32_t baud;
+			if (divisor == 0U) {
+				baud = base_clk;
+			} else if (divisor == 1U && frac_code == 0U) {
+				baud = hispd ? 12000000U : 2000000U;
+			} else {
+				uint32_t denom = divisor * 8U + frac8[frac_code];
+				baud = (denom > 0U) ? ((base_clk * 8U + denom / 2U) / denom) : 115200U;
+			}
+			cdc_uart_set_baudrate(baud);
+		}
+#endif
+		break;
+	case SIO_SET_DATA_REQUEST:
+		USB_LOG_INFO("SIO_SET_DATA_REQUEST: type %02x request %02x, value %04x, index %04x, length %04x\n",
+			setup->bmRequestType, setup->bRequest, setup->wValue, setup->wIndex, setup->wLength);
+#if (FTDI_DEV != FT232H)
+		if(port==2){
+			/**
+			 * D0-D7 databits  BITS_7=7, BITS_8=8
+			 * D8-D10 parity   NONE=0, ODD=1, EVEN=2, MARK=3, SPACE=4
+			 * D11-D12         STOP_BIT_1=0, STOP_BIT_15=1, STOP_BIT_2=2
+			 **/
+			uint8_t databits = (uint8_t)(setup->wValue & 0xFFU);
+			uint8_t parity   = (uint8_t)((setup->wValue >> 8) & 0x07U);
+			uint8_t stopbits = (uint8_t)((setup->wValue >> 11) & 0x03U);
+			cdc_uart_set_data(databits, parity, stopbits);
+		}
+#endif
+		break;
+	case SIO_POLL_MODEM_STATUS_REQUEST:
+		USB_LOG_INFO("SIO_POLL_MODEM_STATUS_REQUEST: type %02x request %02x, value %04x, index %04x, length %04x\n",
+			setup->bmRequestType, setup->bRequest, setup->wValue, setup->wIndex, setup->wLength);
+		data_buf = STATUS_WORD;  //TODO:这个请求是否要处理,目前就用固定值得了
+		*data = (uint8_t*)&data_buf;
+		*len = 2;
+		break;
+	case SIO_SET_EVENT_CHAR_REQUEST:
+		USB_LOG_INFO("SIO_SET_EVENT_CHAR_REQUEST: type %02x request %02x, value %04x, index %04x, length %04x\n",
+			setup->bmRequestType, setup->bRequest, setup->wValue, setup->wIndex, setup->wLength);
+		break;
+	case SIO_SET_ERROR_CHAR_REQUEST:
+			USB_LOG_INFO("SIO_SET_ERROR_CHAR_REQUEST: type %02x request %02x, value %04x, index %04x, length %04x\n",
+			setup->bmRequestType, setup->bRequest, setup->wValue, setup->wIndex, setup->wLength);
+		break;
+	case SIO_SET_LATENCY_TIMER_REQUEST:
+			USB_LOG_INFO("SIO_SET_LATENCY_TIMER_REQUEST: type %02x request %02x, value %04x, index %04x, length %04x\n",
+			setup->bmRequestType, setup->bRequest, setup->wValue, setup->wIndex, setup->wLength);
+		ftdevs[port-1].latency_timer = setup->wValue;
+
+		break;
+	case SIO_GET_LATENCY_TIMER_REQUEST:
+			USB_LOG_INFO("SIO_GET_LATENCY_TIMER_REQUEST: type %02x request %02x, value %04x, index %04x, length %04x\n",
+			setup->bmRequestType, setup->bRequest, setup->wValue, setup->wIndex, setup->wLength);
+		*data = (uint8_t*)&ftdevs[port-1].latency_timer;
+		*len = 1;
+		break;
+	case SIO_SET_BITMODE_REQUEST:
+		USB_LOG_INFO("SIO_SET_BITMODE_REQUEST: type %02x request %02x, value %04x, index %04x, length %04x\n",
+			setup->bmRequestType, setup->bRequest, setup->wValue, setup->wIndex, setup->wLength);
+		int mode = setup->wValue>>8;
+		ftdevs[port-1].bitmode = mode;
+		if(port==1){
+			mpsse_reset();
+			if(mode==0x02){
+				jtag_setup();
+			}else{
+				jtag_exit();
+			}
+		}
+		break;
+	default:
+		USB_LOG_INFO("FTDI: type %02x request %02x, value %04x, index %04x, length %04x\n",
+			setup->bmRequestType, setup->bRequest, setup->wValue, setup->wIndex, setup->wLength);
+		return -1;
+	}
+
+	return 0;
+}
+
+static void usbd_event_handler(uint8_t busid, uint8_t event)
+{
+	switch (event) {
+		case USBD_EVENT_ERROR: /** USB error reported by the controller */
+			break; 
+		case USBD_EVENT_RESET: /** USB reset */
+			g_usb_mps = USB_PACKET_SIZE;
+			jtag_init();
+			mpsse_reset();
+			ftdevs[0].timeout = 0;
+			ftdevs[0].latency_timer = DEFAULT_FTDI_LATENCY_TIMER;
+			#if FTDI_DEV==FT232H
+			#elif FTDI_DEV==FT2232H||FTDI_DEV==FT4232H
+			ftdevs[1].timeout = 0;
+			ftdevs[1].latency_timer = DEFAULT_FTDI_LATENCY_TIMER;
+			cdc_uart_reset(busid);
+			#endif
+			USB_LOG_INFO("USBD Event: RESET\n");
+			break;
+		case USBD_EVENT_SOF: /** Start of Frame received */
+			USB_LOG_INFO("USBD Event: SOF\n");
+			break;
+		case USBD_EVENT_CONNECTED:
+			USB_LOG_INFO("USBD Event: CONNECTED\n");
+			break;
+		case USBD_EVENT_DISCONNECTED:
+			USB_LOG_INFO("USBD Event: DISCONNECTED\n");
+			break;
+		case USBD_EVENT_SUSPEND: /** USB connection suspended by the HOST */
+			USB_LOG_INFO("USBD Event: SUSPEND\n");
+			break;
+		case USBD_EVENT_RESUME: /** USB connection resumed by the HOST */
+			USB_LOG_INFO("USBD Event: RESUME\n");
+			break;
+		case USBD_EVENT_CONFIGURED: /** USB configuration done */
+			g_usb_mps = (usbd_get_port_speed(busid) == USB_SPEED_HIGH)
+			            ? USB_HS_PACKET_SIZE : USB_FS_PACKET_SIZE;
+			jtag_init();
+			mpsse_reset();
+			/* setup first out ep read transfer */
+			jtag_out_start(busid);
+			jtag_in_submit(busid, 0);
+			#if FTDI_DEV==FT232H
+			#elif FTDI_DEV==FT2232H||FTDI_DEV==FT4232H
+			cdc_uart_configured(busid);
+			#endif
+			USB_LOG_INFO("USBD Event: CONFIGURED\n");
+			break;
+		case USBD_EVENT_SET_REMOTE_WAKEUP:
+			USB_LOG_INFO("USBD Event: SET_REMOTE_WAKEUP\n");
+			break;
+		case USBD_EVENT_CLR_REMOTE_WAKEUP:
+			USB_LOG_INFO("USBD Event: CLR_REMOTE_WAKEUP\n");
+			break;
+		case USBD_EVENT_INIT: /** USB init done when call usbd_initialize */
+			USB_LOG_INFO("USBD Event: USB init done\n");
+			break;
+		case USBD_EVENT_DEINIT: /** USB deinit done when call usbd_deinitialize */
+			USB_LOG_INFO("USBD Event: USB deinit done\n");
+			break;
+		default:
+			USB_LOG_INFO("USBD Unknown Event: %d\n",event);
+			break;
+	}
+}
+
+void ftdi_notify_handler(uint8_t busid, uint8_t event, void *arg)
+{
+	switch (event)
+	{
+		case USBD_EVENT_INIT:
+			break;
+		case USBD_EVENT_RESET:
+			break;
+		case USBD_EVENT_CONFIGURED :
+			break;
+		case USBD_EVENT_SET_INTERFACE: 
+			USB_LOG_INFO("ftdi notify USBD_EVENT_SET_INTERFACE:%d\n",(*(uint8_t*)(arg)));
+			break;			
+		case USBD_EVENT_DEINIT: 
+			break;
+		default:
+			USB_LOG_INFO("ftdi notify event:%d\n",event);
+			break;
+	}	
+}
+struct usbd_interface *usbd_ftdi_init_intf(uint8_t busid, struct usbd_interface *intf)
+{
+    (void)busid;
+
+    intf->class_interface_handler = NULL;
+    intf->class_endpoint_handler = NULL;
+    intf->vendor_handler = usbd_ftdi_vendor_handler;
+    intf->notify_handler = ftdi_notify_handler;
+
+    return intf;
+}
+
+
+void usb_dc_user_init(uint8_t busid, uintptr_t reg_base)
+{
+	jtag_init();
+
+#ifdef CONFIG_USBDEV_ADVANCE_DESC
+    usbd_desc_register(busid, &FTlink_descriptor);
+#else
+    usbd_desc_register(busid, cdc_descriptor);
+#endif
+
+	/* Channel A: JTAG/MPSSE */
+	usbd_add_interface(busid, usbd_ftdi_init_intf(busid, &jtag_intf));
+	usbd_add_endpoint(busid, &jtag_out_ep);
+	usbd_add_endpoint(busid, &jtag_in_ep);
+
+#if (FTDI_DEV != FT232H)
+	/* Channel B: USART2 DMA (PA2/PA3) */
+	cdc_uart_init(busid, UART_INTF, UART_OUT_EP, UART_IN_EP);
+#endif
+	usbd_initialize(busid, reg_base, usbd_event_handler);
+}

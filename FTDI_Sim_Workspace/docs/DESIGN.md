@@ -1,0 +1,161 @@
+# CH32V30x FT2232H / FT232H USB-JTAG & UART 仿真器设计文档
+
+> **版本**: v1.2 (2026-12-19)  
+> **目标平台**: WCH CH32V305 / CH32V307 (RISC-V32IMACF, 144 MHz, 内置 USBHS 480 Mbps PHY + 32 KB SRAM)  
+> **参考硬件**: `PMODMaster_CH32V30x_20260405` (CH32V307RCT6, 外部 8 MHz 晶振, USB SN `2026040501`)
+
+---
+
+## 1. 系统总体架构
+
+固件基于 CherryUSB 设备栈构建，采用 **Bootloader + App 双区架构**，通过单颗 CH32V305/307 实现免外部 FTDI 芯片的高速 USB-JTAG（Channel A, MPSSE）+ 高速 USB-UART（Channel B, VCP）双通道仿真，直接兼容官方 Windows/Linux FTDI D2XX / VCP 驱动、Vivado Hardware Manager (`hw_server`)、Vitis/XSDB、OpenOCD 及 Efinity。
+
+### 1.1 Flash 与 SRAM 资源规划
+
+| 分区 / 资源 | 地址 / 大小 | 说明 |
+|---|---|---|
+| Bootloader | `0x08000000` (20 KB) | WCH IAP / USB 升级引导，校验 `BKP_DR1 == 0x5AA5` 决定驻留或跳转 App |
+| App 固件 | `0x08005000` (236 KB) | 主业务固件（当前 `.text` ≈ 19.2 KB，`.data` ≈ 5.3 KB，`.bss` ≈ 7.7 KB） |
+| 模拟 EEPROM | Flash 末尾扇区 / RAM 镜像 | 存储 VID/PID、SN (`012345A`/`012345B`)、厂商/产品字符串及 FTDI CRC16 校验 |
+| SRAM 总占用 | **13.0 KB / 32 KB** (40.6%) | 包含 CherryUSB 端点缓存、JTAG IN 双缓冲 (2×1024 B)、UART RX 环形 DMA (2048 B) 及 UART TX/IN 双缓冲 |
+
+### 1.2 引脚分配 (`PMODMaster_CH32V30x_20260405`)
+
+| 通道 | 信号 | MCU 引脚 | 外设复用 / 模式 |
+|---|---|---|---|
+| Channel A (JTAG) | TMS | `PA4` | GPIO 推挽输出 (50 MHz) |
+| Channel A (JTAG) | TCK | `PA5` | SPI1_SCK (`AF_PP`) / GPIO 动态切换 |
+| Channel A (JTAG) | TDO | `PA6` | SPI1_MISO (`IN_FLOATING`) / GPIO 动态切换 |
+| Channel A (JTAG) | TDI | `PA7` | SPI1_MOSI (`AF_PP`) / GPIO 动态切换 |
+| Channel B (UART) | TXD | `PA2` | USART2_TX (`AF_PP`, DMA1_Ch7) |
+| Channel B (UART) | RXD | `PA3` | USART2_RX (`IN_FLOATING`, DMA1_Ch6 Circular) |
+| USB | D+/D- | `PB7`/`PB6` | USBHS 内置高速 PHY (480 Mbps / 12 Mbps 全速回退) |
+
+---
+
+## 2. USB 协议栈与双速 (HS / FS) 回退机制
+
+### 2.1 双速描述符与动态 MPS 适配
+- 同时注册 `usbd_desc_register` 的 **High-Speed (480 Mbps, Bulk MPS = 512 B)** 与 **Full-Speed (12 Mbps, Bulk MPS = 64 B)** 配置描述符，以及 `Device Qualifier` / `Other Speed Configuration` 描述符。
+- 在 `USBD_EVENT_CONFIGURED` 回调中动态读取当前协商速度，设置运行时 `ftdi_ep_mps`（512 或 64）：
+  - JTAG 与 UART 的 USB IN 封包逻辑按 `ftdi_ep_mps` 自动在每个包首部插入 2 字节 FTDI Modem/Line Status 头部（HS 每包 2+510 B，FS 每包 2+62 B）。
+  - 实测插接 USB 1.1/2.0 Full-Speed 集线器或强制 FS 枚举时，JTAG 与 UART 均能正常回退工作。
+
+### 2.2 FTDI Vendor Control 请求支持
+完整实现 FTDI 驱动初始化及运行时所需的 Vendor Control 请求：
+- `SIO_RESET (0x00)`: 复位通道状态机、清 FIFO（`value=1` 清 RX，`value=2` 清 TX）。
+- `SIO_SET_MODEM_CTRL (0x01)` / `SIO_SET_FLOW_CTRL (0x02)` / `SIO_SET_BAUD_RATE (0x03)` / `SIO_SET_DATA (0x04)` / `SIO_GET_MODEM_STATUS (0x05)`。
+- `SIO_SET_LATENCY_TIMER (0x09)` / `SIO_GET_LATENCY_TIMER (0x0A)`: 完整适配 1~255 ms（默认 16 ms；Vivado/D2XX 通常配置为 1~2 ms），通过 `soft_timer` 触发周期性短包/空状态包刷新。
+- `SIO_SET_BITMODE (0x0B)`: 支持 `0x00` Reset、`0x02` MPSSE 模式切换。
+- `SIO_READ_EEPROM (0x90)` / `SIO_WRITE_EEPROM (0x91)` / `SIO_ERASE_EEPROM (0x92)`: 完整响应 Digilent / Xilinx / FT_Prog 对内部 EEPROM 的读取校验（含正确 CRC16）。
+
+---
+
+## 3. Channel A：MPSSE 引擎与超长指令跨包零拷贝 SPI1 DMA 流式执行
+
+### 3.1 超长 MPSSE 指令如何进入 SPI1 DMA？
+FTDI MPSSE 的单条字节移位指令（如 `0x19` 写 TDI、`0x39` 读写 TDI/TDO）长度字段为 16 位（`LengthL | (LengthH << 8)`），单条指令最长可携带 **65,536 字节** 的有效载荷，而 USB 2.0 HS Bulk OUT 单包上限仅为 **512 字节**（FS 为 64 字节）。
+
+固件采用 **状态持久化 + 跨包流式切片（Streaming Slicing）+ 零拷贝 SPI1 DMA** 架构，完全不需要 64 KB 的大缓冲区：
+
+1. **状态跨包持久化**：全局静态状态 `m_state`（`MPSSE_TRANSMIT_BYTES`）、当前指令字节 `m_cmd` 和剩余字节计数 `m_len`（0-based，实际剩余 `rem = m_len + 1`）在多个 USB OUT 包之间持续保持。
+2. **首包解析**：第一个 512 B OUT 包到达时，状态机依次消耗 `[cmd, len_l, len_h]`（3 字节），进入 `MPSSE_TRANSMIT_BYTES`，剩余 `avail = req_size - rp`（通常 509 字节）。
+3. **零拷贝直通 DMA**：
+   - 计算本次切片长度 `chunk = min(rem, avail)`（纯读命令无 OUT 载荷时上限为 `sizeof(spi_rx_buf) = 512`）。
+   - 当满足 Mode 0 硬件加速条件（`spi1_hw_ready && chunk >= 4 && !loopback`）时，直接将 USB OUT 接收缓冲区指针 `&req[rp]` 作为 **DMA1_Ch3 (SPI1_TX)** 的源地址传入 `spi1_dma_burst()`，**无任何中间 `memcpy`**。
+   - 若指令包含 `CF_RTDO`（读 TDO），同步启动 **DMA1_Ch2 (SPI1_RX)** 写入 512 B `spi_rx_buf`，随后通过 `jtag_write_bulk()` 切分插入每 512 B 包头的 2 字节状态字，推入双缓冲 IN 队列 (`jtag_resp_buf[2][1024]`)。
+4. **续包无缝衔接**：当前 OUT 包消费完毕（`rp == req_size`）但 `m_len > 0` 时，`mpsse_execute()` 保持 `m_state = MPSSE_TRANSMIT_BYTES` 返回，重新触发下一次 USB OUT 接收；下一个 512 B 包到来后直接从 `rp = 0` 继续执行下一个 512 B DMA Burst，直至 `chunk >= rem` 归零并回到 `MPSSE_IDLE`。
+
+### 3.2 时钟挡位与“向上靠挡”策略
+CH32V307 在默认 144 MHz 主频下，APB2 = 144 MHz，SPI1 支持 `/2, /4, /8, /16, /32, /64, /128, /256` 分频。面对 FTDI `0x86` (`SET_CLK_DIV`) 设置的目标频率 `req_hz`，固件采用**合理向上靠挡**策略（在信号完整性允许范围内取最接近且不低于需求的高效硬件分频，低于 375 kHz 时无缝回退软件 Bit-Bang）：
+
+| 主机请求频率 (`req_hz`) | SPI1 分频 (144 MHz APB2) | 实际 TCK 频率 | 模式 |
+|---|---|---|---|
+| `>= 24 MHz` (如 Vivado 30 MHz) | `PCLK / 4` | **36.0 MHz** | SPI1 DMA（已验证无误码上限） |
+| `12 ~ 24 MHz` (如 Vivado 15 MHz) | `PCLK / 8` | **18.0 MHz** | SPI1 DMA |
+| `6 ~ 12 MHz` | `PCLK / 16` | **9.0 MHz** | SPI1 DMA |
+| `3 ~ 6 MHz` | `PCLK / 32` | **4.5 MHz** | SPI1 DMA |
+| `1.5 ~ 3 MHz` | `PCLK / 64` | **2.25 MHz** | SPI1 DMA |
+| `0.75 ~ 1.5 MHz` | `PCLK / 128` | **1.125 MHz** | SPI1 DMA |
+| `0.375 ~ 0.75 MHz` | `PCLK / 256` | **562.5 kHz** | SPI1 DMA |
+| `< 375 kHz` | — | 软件延时精确拟合 | GPIO Bit-Bang |
+
+> **可选超频测试桩**：`system_ch32v30x.c` 内置了 `#ifdef OC_TEST_MHZ`（168 / 192 / 216 MHz，基于 PLL2）的条件编译开关，默认未定义（零影响），仅用于评估不同系统主频下的硬件极限。
+
+### 3.3 实测吞吐瓶颈分析（为何 36 MHz SPI1 实测为 25.52 Mbps？）
+以 HelloFPGA-7020 的 4,045,665 B (`top.bit`) 烧录为例：
+- **纯 SPI1 线速时间**（36 MHz）：$4,045,665 \times 8 / 36\text{ MHz} = \mathbf{0.899\text{ s}}$（每 512 B 包耗时约 **113.8 µs**）。
+- **Vivado 实测总耗时**：**1.268 s**（有效吞吐 **25.52 Mbps**，相当于每 512 B 包平均耗时 **~156 µs**，多出约 **42 µs/包** 的开销）。
+
+**核心瓶颈定位**：
+1. **单缓冲 USB OUT 引起的微帧 NAK 间隔（主瓶颈，占 ~75% 额外开销）**：
+   当前 `jtag_req_buf[512]` 为**单缓冲**。固件必须在 `mpsse_execute()` 完整执行完 `spi1_dma_burst()`（约 114 µs 同步等待）之后，才调用 `jtag_out_start(0)` 重新武装 EP1 OUT。由于 USB 2.0 HS 微帧周期为 125 µs，SPI 执行期间主机发来的下一个 Bulk OUT 令牌均收到 NAK，重武装后常需等待下一个微帧调度窗口，形成约 30~40 µs 的总线空窗。
+2. **SPI DMA 轮询循环内的 `cdc_uart_poll(0)` 与主循环开销（次瓶颈）**：
+   `spi1_dma_burst()` 等待 DMA 完成期间反复调用 `cdc_uart_poll(0)` 以防止高波特率串口溢流，叠加单包状态机入口分发开销，引入数微秒延迟。
+3. **Vivado 上位机事务开销**：`program_hw_devices` 本身包含前导 IR/DR 配置、状态轮询与 `DONE` 校验。
+
+**后续提速路线**：将 `jtag_req_buf` 升级为 **2×512 B Ping-Pong 双缓冲**，在 `jtag_out_cb` 收到包后立即翻转并重新武装另一块 OUT 缓冲，使下一包的 USB 传输与当前包的 SPI1 DMA 移位完全流水线重叠，预计可将 36 MHz 有效吞吐从 25.5 Mbps 提升至 **31~33 Mbps**（逼近 36 MHz 物理线速）。
+
+### 3.4 GPIO 状态回读 (`0x81` / `0x83`) 校验机制说明
+部分上位机（如 Xilinx Vivado / Digilent Adept 驱动识别、Efinity `hiftdi` 初始化）在建立 MPSSE 连接后会发送 `0x80`/`0x82` 配置方向与电平，再通过 `0x81` (`GET_DATA_BITS_LOW`) / `0x83` (`GET_DATA_BITS_HIGH`) 回读引脚状态以检测目标板 `VREF`、线缆类型或复用引脚电平。
+- 本固件实现了真实的 GPIO 方向/输出寄存维护（`gpio_low_val/dir`、`gpio_high_val/dir`），并在 SPI1 模式下通过 `spi1_detach_pins()` / `spi1_attach_pins()` 正确协调 `PA5/PA6/PA7` 引脚控制权，不再需要写死魔数回传值，同时在无物理连接的高位口上保持确定性的上拉/状态回显。
+
+---
+
+## 4. Channel B：6 Mbps 高速串口 (USART2 Circular DMA + 硬件错误上报)
+
+### 4.1 架构选择：为何采用 Circular DMA 轮询而非串口 IDLE 空闲中断？
+固件**没有**使用 USART `IDLE` 空闲中断，而是采用 **DMA1_Ch6 2048 B 环形缓冲 (Circular Mode) + 主循环/`spi1_dma_burst` 间隙高频轮询 `DMA1_Channel6->CNTR`**：
+- **避免高速连续流下的 IDLE 饥饿**：在 6 Mbps 持续打流（字符间隔 0，无总线空闲帧）时，`IDLE` 中断永远不会触发，必须额外依赖 DMA `HT`/`TC` 半满/全满中断；而在碎片小包与连续大流混合场景下，双路径中断同步容易引入竞态与额外中断现场切换开销（6 Mbps 下每秒 60 万字节，频繁中断会直接拖慢 JTAG）。
+- **零中断开销 + 自动合包**：主循环与 SPI DMA 等待间隙读取硬件 `CNTR` 指针差值，自动将连续到达的字节批量搬运到 `uart_usb_in_buf[2][512]` 双缓冲，按 510 B 满包或 `latency_timer` 到期自动提交 USB IN。
+- **TX 路径**：USB OUT 采用 2×512 B Ping-Pong 双缓冲，直接启动 `DMA1_Ch7` 推送至 `USART2->DATAR`，实现全双工 99.3% 线速利用率。
+
+### 4.2 串口硬件错误检测与 FTDI Line Status 上报
+在 `cdc_uart_poll()` 中持续监测 `USART2->STATR` 硬件错误标志位（`ORE` 溢出、`NE` 噪声、`FE` 帧错误、`PE` 奇偶校验错误）：
+- 检测到任意错误位后，执行 CH32/STM32 标准清除序列（先读 `STATR` 再读 `DATAR` 注意：因 DMA 正在自动读 `DATAR`，读取 `STATR` 后下次 DMA 搬运即清除标志，若 DMA 静止则记录并由下一次读取清除），并将错误掩码锁存到 `uart_line_err`：
+  - `USART_FLAG_ORE` → FTDI Line Status `bit 1 (0x02)` (Overrun Error)
+  - `USART_FLAG_PE` → FTDI Line Status `bit 2 (0x04)` (Parity Error)
+  - `USART_FLAG_FE` → FTDI Line Status `bit 3 (0x08)` (Framing Error)
+- 在 `uart_in_submit()` 构造 FTDI 2 字节状态头时，将 `uart_line_err` 按位或入 `buf[1]`（在基础状态 `0x60` THRE|TEMT 之上）并清零锁存器，上位机驱动（VCP / D2XX `FT_GetStatus`）可准确感知链路硬件错误。
+
+### 4.3 波特率上限说明
+CH32V307 默认主频 144 MHz 且 `SetSysClockTo144_HSE()` 将 APB1 (PCLK1) 配置为 `144 MHz`（不分频，见 `main.c`），USART2 在 16 倍过采样下 `BRR >= 16` 对应理论上限为 `144 MHz / 16 = 9.0 Mbps`；固件中针对 6 Mbps (`BRR = 24`) 精确分频无误差，**无法在 144 MHz 下达到 12 Mbps**，工程稳定上限钳位在 **6 Mbps**。
+
+---
+
+## 5. 扩展自定义 USB 接口 (MI_02) 可行性结论
+
+针对“在保留官方 FTDI 驱动免驱绑定的前提下，额外增加一个自定义 USB Interface（如控制/升级/状态上报接口）”的架构调研结论如下：
+
+| 仿真模式 | Windows 驱动绑定结论 | 原因与工程建议 |
+|---|---|---|
+| **FT2232H (`VID_0403&PID_6010`)** | **可行（原生支持）** | 官方 WHQL `ftdibus.inf` 按接口级匹配 `USB\VID_0403&PID_6010&MI_00` 与 `&MI_01`。Windows `usbccgp.sys` 会自动将 `MI_00`/`MI_01` 绑定给 FTDI D2XX/VCP（`FT_ListDevices` 正常），同时将 `MI_02` 独立枚举给其他类驱动。 |
+| **FT232H (`VID_0403&PID_6014`)** | **不可行（会破坏官方驱动）** | 官方 `ftdibus.inf` 仅匹配设备级 `USB\VID_0403&PID_6014`，**没有 `&MI_00` 条目**。一旦 `bNumInterfaces >= 2`，Windows 会加载 `usbccgp.sys` 并生成 `&MI_00`/`&MI_01`，导致通道 0 无法自动绑定官方 FTDI 驱动（除非自签修改 INF）。 |
+
+**FT2232H 模式下 `MI_02` 的三种接口选型对比**：
+1. **HID (`bInterfaceClass = 0x03`) — 最推荐**：Windows 原生免驱，无需 IAD、无需改 `bcdUSB`，且完全不受 Windows `HKLM\...\usbflags\040360100700\osvc` 注册表缓存污染，适合参数配置、模式切换、触发 IAP Bootloader 及诊断遥测。
+2. **WinUSB (MS OS 2.0 描述符)**：支持 Bulk 高吞吐，但需注意若主机曾插过原厂 `bcdDevice=0x0700` 的 FT2232H，Windows 注册表会缓存“无 MS OS 描述符”标记导致 WinUSB 不自动加载（需递增 `bcdDevice` 如 `0x0701` 绕过缓存，且 MS OS 2.0 Configuration Subset 索引为 0-based）。
+3. **CDC-ACM**：需额外占用 2 个连续接口（`MI_02` + `MI_03`），必须添加 IAD 并将设备描述符 `bDeviceClass/SubClass/Protocol` 设为 `0xEF / 0x02 / 0x01`。
+
+---
+
+## 6. 多厂商 FPGA 适配与未来扩展
+
+- **Efinity (Trion/Titanium) 静态审计结论**：基于对主机已安装 Efinity Python `hiftdi` 栈的静态分析，旧版 MPSSE 状态机的主要潜在隐患在于未严格处理跨包命令与 `0x81`/`0x83` 引脚回读及低频 Bit-Bang 时序；新版状态机已系统性修复跨包连续性与状态回显，后续拿到 Efinity 开发板即可直接做硬件回归。
+- **多 FPGA 厂商支持**：通过 EEPROM 配置表切换 VID/PID/厂商字符串/序列号前缀即可复用同一套硬件与内核支持 Xilinx、Altera/Intel、Efinity 等平台。
+- **Port A 复用 MPSSE-SPI**：MPSSE 协议层本身已支持 `0x11`/`0x31` 等 MSB-First SPI 移位指令（当前 SPI1 DMA 已支持 Mode 0 LSB/MSB 切换），后续若接 SPI Flash/外设，仅需补充 CS GPIO 映射与 Mode 1/2/3（CPOL/CPHA）动态切换即可开放。
+
+---
+
+## 7. 独立代码审查与已知边角问题 (DeepSeek + Kimi 双审)
+
+针对 `usbd_ftdi.c`、`ftdi_mpsse.c`、`cdc_uart.c` 与 `Bootloader/User/main.c` 完成双模型独立静态审计，按优先级归档后续迭代待办：
+
+| 级别 | 位置 | 问题描述 | 建议修复方向 |
+|---|---|---|---|
+| **P0** | `usbd_ftdi.c:569-698` | `usbd_ftdi_vendor_handler()` 在 USB EP0 中断上下文直接调用 `jtag_init()` / `mpsse_reset()` / `cdc_uart_reset()` / `usart2_apply_config()`，若主循环正处于 `mpsse_execute()` 或 `spi1_dma_burst()`，存在状态机与 DMA 并发竞态风险 | 参照 `ftdi_poll_pending_reset()` 机制，将所有状态变更类 Vendor 请求通过挂起标志延迟到主循环执行 |
+| **P1** | `usbd_ftdi.c:437-449`, `ftdi_mpsse.c:462-534` | `jtag_req_buf[512]` 单缓冲 + `spi1_dma_burst()` 同步等待，导致每 512 B 包约 42 µs 额外微帧空窗（36 MHz 实测 25.52 Mbps） | 升级为 `2×512 B` Ping-Pong OUT 双缓冲，接收完成即提前武装下一包，实现 USB 与 SPI1 DMA 流水线重叠 |
+| **P1** | `cdc_uart.c:324-343` | 6 Mbps 串口在主机停读或 JTAG 长时间阻塞（如超长 `0x8F` / 低频 Bit-Bang）时，2 KB 环形 RX DMA 存在静默覆盖且未记录软件溢出；`STATR` 标志清除依赖下一次 DMA 读 `DATAR`，无新字节到达时可能重复上报 | 在环形缓冲满/接近满时置位软件 `ORE` 标志并计入 `uart_line_err`；长耗时 `0x8F`/Bit-Bang 循环中间隙调用 `cdc_uart_poll(0)` |
+| **P1** | `ftdi_mpsse.c:525` | SPI1 Mode-0 突发结束后将 TCK 停在低电平，而 Mode-1 Bit-Bang (`0x2C`/`0x24`) 假设 TCK 空闲为高，混用时首 bit 存在建立/保持风险 | 跟踪记录 TCK 空闲电平，或在切入 Mode-1 Bit-Bang 前同步极性 |
+| **P1** | `Bootloader/User/main.c:160` | Bootloader 主循环检测到按键或 `End_Flag` 时直接调用 `IAP_2_APP()`，未复检 `USER_FLASH_Base` 固件有效性 | 跳转前复用启动阶段的 `app_entry` 合法性校验 |
+| **P2** | `usbd_ftdi.c:673`, `cdc_uart.c`, `Bootloader/User/main.c:73-75` | `SIO_SET_LATENCY_TIMER` 未钳位 `wValue == 0`；`cdc_uart_purge()` 未清除挂起的 `uart_out_ready`；`usbd_ep_start_read()` 返回值未检查；`IAP_2_APP()` 先关 USBFS 时钟再关 `NVIC_DisableIRQ(USBFS_IRQn)` | 补充参数钳位、清标志、返回值检查并调整关闭顺序（先关 NVIC 并清 pending，再关外设时钟） |
