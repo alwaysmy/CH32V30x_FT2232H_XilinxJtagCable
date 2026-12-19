@@ -312,12 +312,16 @@ void cdc_uart_poll(uint8_t busid)
 				memcpy(&uart_tx_ring[0], uart_usb_out_buf + first, len - first);
 			}
 			utx_wp = (uint16_t)((utx_wp + len) & (UART_TX_RING_SIZE - 1));
+			NVIC_DisableIRQ(USBHS_IRQn);
 			uart_out_ready = 0;
 			uart_out_len = 0;
 			cdc_uart_out_start(busid);
+			NVIC_EnableIRQ(USBHS_IRQn);
 		}
 	} else if (!uart_out_armed) {
+		NVIC_DisableIRQ(USBHS_IRQn);
 		cdc_uart_out_start(busid);
+		NVIC_EnableIRQ(USBHS_IRQn);
 	}
 
 	/* 3. 启动下一段 USART2 TX DMA */

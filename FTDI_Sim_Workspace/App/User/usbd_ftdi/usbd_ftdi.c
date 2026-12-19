@@ -577,15 +577,19 @@ void ftdi_poll_pending_ctrl(void)
 #if (FTDI_DEV != FT232H)
 	if (mask & CTRL_PEND_UART_RESET_SIO) {
 		ftdevs[1].timeout = time_ms + DEFAULT_FTDI_LATENCY_TIMER;
-		cdc_uart_purge(1, 1);
+		NVIC_DisableIRQ(USBHS_IRQn);
 		cdc_uart_reset(0);
+		cdc_uart_purge(1, 1);
 		cdc_uart_out_start(0);
+		NVIC_EnableIRQ(USBHS_IRQn);
 	} else {
 		if (mask & CTRL_PEND_UART_PURGE_RX) {
 			cdc_uart_purge(1, 0);
 		}
 		if (mask & CTRL_PEND_UART_PURGE_TX) {
+			NVIC_DisableIRQ(USBHS_IRQn);
 			cdc_uart_purge(0, 1);
+			NVIC_EnableIRQ(USBHS_IRQn);
 		}
 	}
 	if (mask & CTRL_PEND_UART_BAUD) {
