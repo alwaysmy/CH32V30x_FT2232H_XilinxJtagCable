@@ -40,6 +40,28 @@ cmake --build App/build -j 8
 | `USE_HWSPI` | `App/build_options.cmake` | `ON` / `OFF` | `ON` | `ON` 启用 SPI1+DMA 硬件 JTAG 加速（最高 36 MHz）；`OFF` 退回纯 GPIO Bit-Bang |
 | `OC_TEST_MHZ` | `App/build_options.cmake` | `0` / `168` / `192` / `216` | `0` | 可选 PLL2 超频测试挡位（`0` 为默认 144 MHz 生产主频） |
 | `DEBUGPRINT_ENABLE` | `App/build_options.cmake` | `OFF` / `ON` | `OFF` | `ON` 开启 USART3 (`PB10`) 调试日志输出；生产保持 `OFF` |
+| `FTDI_UID_SERIAL` | `App/build_options.cmake` | `ON` / `OFF` | `ON` | 基于 CH32 96-bit 硬件 UID 自动派生唯一 USB & EEPROM 序列号（自动重算 CRC16），多台同插零冲突 |
+| `BOOTLOADER_BTN_ENABLE` | `App/build_options.cmake` & `Bootloader/build_options.cmake` | `OFF` / `ON` | `OFF` | 是否启用物理 Bootloader 触发按键（默认 `PA8`，生产默认关闭，推荐使用免驱上位机软触发） |
+| `TARGET_NRST_ENABLE` | `App/build_options.cmake` | `OFF` / `ON` | `OFF` | 启用目标板硬件复位输出 `nRST`（默认 `PB0`，映射至 MPSSE `ADBUS4`，可在 `App/User/board_cfg.h` 修改引脚） |
+| `TARGET_VREF_ENABLE` | `App/build_options.cmake` | `OFF` / `ON` | `OFF` | 启用目标板供电状态监测 `VREF_DET`（默认 `PB1`，映射至 MPSSE `ADBUS7`，可在 `App/User/board_cfg.h` 修改引脚） |
+
+### 独立固件升级上位机 (`tools/ftlink_upgrader.py`)
+
+支持免拆机、免换驱动（直接通过系统原生 FTDI D2XX 触发 Bootloader V2.0 并调用 WCH IAP 刷写 `.hex`/`.bin`）：
+
+```powershell
+# 列出所有 FTDI 设备及 FTLINK 序列号
+python tools/ftlink_upgrader.py --list
+
+# 查询 App / Bootloader 版本与当前编译标志
+python tools/ftlink_upgrader.py --info
+
+# 一键触发 Bootloader 并通过 USB IAP 升级固件（无需 WCH-Link）
+python tools/ftlink_upgrader.py --flash App/build/CH32V30x_JtagCable.hex
+
+# 启动图形界面（Tkinter）
+python tools/ftlink_upgrader.py --gui
+```
 
 **常用 `-D` 覆盖示例**：
 

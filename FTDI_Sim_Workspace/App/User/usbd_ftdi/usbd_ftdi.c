@@ -1,6 +1,8 @@
 
 
 #include "main.h"
+#include "board_cfg.h"
+#include "led_status.h"
 
 #include "usbd_core.h"
 #ifdef FTDI_EXTRA_INTF_HID
@@ -293,11 +295,68 @@ static const uint8_t *other_speed_descriptor_callback(uint8_t speed)
     return fs_other_speed_descriptor;
 }
 
+static char g_usb_serial_str[16] = "2026040501";
+static uint32_t g_uid_hash32 = 0;
+
+uint32_t ftdi_uid_hash32(void)
+{
+    return g_uid_hash32;
+}
+
+static void ftdi_serial_init(void)
+{
+    /* CH32V30x 96-bit 硬件唯一 ID (ESIG_UNIID1..3) */
+    uint32_t u0 = *(volatile uint32_t *)0x1FFFF7E8U;
+    uint32_t u1 = *(volatile uint32_t *)0x1FFFF7ECU;
+    uint32_t u2 = *(volatile uint32_t *)0x1FFFF7F0U;
+    uint32_t h  = 2166136261U;
+    const uint32_t words[3] = { u0, u1, u2 };
+    for (int i = 0; i < 3; i++) {
+        uint32_t w = words[i];
+        for (int b = 0; b < 4; b++) {
+            h ^= (w & 0xFFU);
+            h *= 16777619U;
+            w >>= 8;
+        }
+    }
+    g_uid_hash32 = h;
+
+#if defined(FTDI_UID_SERIAL) && (FTDI_UID_SERIAL == 1)
+    static const char hex[] = "0123456789ABCDEF";
+    char sn6[7];
+    for (int i = 0; i < 6; i++) {
+        sn6[i] = hex[(h >> ((5 - i) * 4)) & 0x0FU];
+    }
+    sn6[6] = '\0';
+
+    g_usb_serial_str[0] = 'F';
+    g_usb_serial_str[1] = 'T';
+    memcpy(&g_usb_serial_str[2], sn6, 6);
+#if defined(FTDI_EXTRA_INTF_HID) && (FTDI_DEV != FT232H)
+    g_usb_serial_str[8] = 'H';
+    g_usb_serial_str[9] = '\0';
+#elif defined(FTDI_EXTRA_INTF_WINUSB) && (FTDI_DEV != FT232H)
+    g_usb_serial_str[8] = 'W';
+    g_usb_serial_str[9] = '\0';
+#else
+    g_usb_serial_str[8] = '\0';
+#endif
+    ftdi_eeprom_init(sn6);
+#else
+    strncpy(g_usb_serial_str, string_descriptors[3], sizeof(g_usb_serial_str) - 1);
+    g_usb_serial_str[sizeof(g_usb_serial_str) - 1] = '\0';
+    ftdi_eeprom_init(NULL);
+#endif
+}
+
 static const char *string_descriptor_callback(uint8_t speed, uint8_t index)
 {
 	uint8_t descriptor_count = sizeof(string_descriptors) / sizeof(string_descriptors[0]);
     if (index >= descriptor_count) {   
         return NULL;
+    }
+    if (index == 3U) {
+        return g_usb_serial_str;
     }
     return string_descriptors[index];
 }
@@ -420,6 +479,8 @@ static uint8_t dbg_diag_buf[96];       // 诊断请求回复缓冲区
 
 void ftdev_init()
 {
+    ftdi_serial_init();
+
     ftdevs[0].bitmode = 0;  //TODO:这个没用上，目前是写死的
 	ftdevs[0].latency_timer = 16;
 	ftdevs[0].timeout = 0;
@@ -735,6 +796,12 @@ void ftdi_poll_pending_ctrl(void)
 #endif
 }
 
+void ftdi_request_bootloader_jump(void)
+{
+	pending_reset_deadline = time_ms + 30U;
+	pending_reset_mode = 2U;
+}
+
 void ftdi_poll_pending_reset(void)
 {
 	if (!pending_reset_mode || time_ms < pending_reset_deadline) {
@@ -1043,6 +1110,7 @@ static void usbd_event_handler(uint8_t busid, uint8_t event)
 		case USBD_EVENT_ERROR: /** USB error reported by the controller */
 			break; 
 		case USBD_EVENT_RESET: /** USB reset */
+			led_set_configured(0);
 			g_usb_mps = USB_PACKET_SIZE;
 			jtag_init();
 			mpsse_reset();
@@ -1063,15 +1131,19 @@ static void usbd_event_handler(uint8_t busid, uint8_t event)
 			USB_LOG_INFO("USBD Event: CONNECTED\n");
 			break;
 		case USBD_EVENT_DISCONNECTED:
+			led_set_configured(0);
 			USB_LOG_INFO("USBD Event: DISCONNECTED\n");
 			break;
 		case USBD_EVENT_SUSPEND: /** USB connection suspended by the HOST */
+			led_set_configured(0);
 			USB_LOG_INFO("USBD Event: SUSPEND\n");
 			break;
 		case USBD_EVENT_RESUME: /** USB connection resumed by the HOST */
+			led_set_configured(1);
 			USB_LOG_INFO("USBD Event: RESUME\n");
 			break;
 		case USBD_EVENT_CONFIGURED: /** USB configuration done */
+			led_set_configured(1);
 			g_usb_mps = (usbd_get_port_speed(busid) == USB_SPEED_HIGH)
 			            ? USB_HS_PACKET_SIZE : USB_FS_PACKET_SIZE;
 			jtag_init();

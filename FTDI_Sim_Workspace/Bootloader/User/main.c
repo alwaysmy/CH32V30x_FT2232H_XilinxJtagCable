@@ -1,190 +1,226 @@
 /********************************** (C) COPYRIGHT *******************************
 * File Name          : main.c
-* Author             : WCH
-* Version            : V1.0.1
-* Date               : 2025/01/09
-* Description        : Main program body.
-*********************************************************************************
-* Copyright (c) 2021 Nanjing Qinheng Microelectronics Co., Ltd.
-* Attention: This software (modified or not) and binary are used for 
-* microcontroller manufactured by Nanjing Qinheng Microelectronics.
+* Author             : WCH / FTDI_Sim V2.0
+* Version            : V2.0.0
+* Date               : 2026/04/20
+* Description        : Hardened USB IAP Bootloader (Armor A IWDG + Armor B BKP Guard).
 *******************************************************************************/
-
-/*
- * IAP routine: this routine support USB and UART mode,
- * and you can choose the command method or the IO method to jump to the APP .
- * Key  parameters: CalAddr - address in flash (same in APP), note that this address needs to be unused.
- *                  IAP_CHECKNUM - The value of 'CalAddr' that needs to be modified.
- * Tips :the routine need IAP software version 1.50.
- */
 
 #include "debug.h"
 #include "ch32v30x_usbfs_device.h"
 #include "ch32v30x_usbhs_device.h"
 #include "ch32v30x_gpio.h"
+#include "ch32v30x_iwdg.h"
 #include "iap.h"
+
 extern u8 End_Flag;
 
-// #define DEBUGPRINT_ENABLE
-#ifdef DEBUGPRINT_ENABLE
-    #define DEBUG_PRINT(fmt, ...) printf("[DGB] " fmt, ##__VA_ARGS__)
+#if defined(DEBUGPRINT_ENABLE) && (DEBUGPRINT_ENABLE == 1)
+    #define DEBUG_PRINT(fmt, ...) printf("[BL] " fmt, ##__VA_ARGS__)
 #else
-    #define DEBUG_PRINT(fmt, ...) // 空定义，完全移除调试代码
+    #define DEBUG_PRINT(fmt, ...)
 #endif
-
 
 #define UART_UPDATE_ENABLE 0
 
-#define UPGRADE_MODE_COMMAND   0
-#define UPGRADE_MODE_IO        1
+/* Bootloader V2.0 固定位置版本元数据 (0x08004FC0, 供 App 和 CMD_IAP_INFO 读取) */
+const bl_info_t g_bl_info __attribute__((section(".bl_info"), used)) = {
+    .magic     = BL_INFO_MAGIC,
+    .ver_major = BL_VER_MAJOR,
+    .ver_minor = BL_VER_MINOR,
+    .ver_patch = BL_VER_PATCH,
+    .flags     = (uint8_t)(BOOTLOADER_BTN_ENABLE ? 0x01U : 0x00U),
+    .app_base  = USER_FLASH_Base,
+    .flash_end = USER_FLASH_END,
+    .name      = "FTLINK-BL",
+};
 
-#define UPGRADE_MODE   UPGRADE_MODE_COMMAND
-/*********************************************************************
- * @fn      IAP_2_APP
- *
- * @brief   IAP_2_APP program.
- *
- * @return  none
- */
 static int is_app_valid(void)
 {
     uint32_t app_entry = *(volatile uint32_t *)USER_FLASH_Base;
     return (app_entry != 0xE339E339U && app_entry != 0xFFFFFFFFU && app_entry != 0x00000000U);
 }
 
+/* 装甲 A：跳入 App 前开启 ~12.8s IWDG (LSI ~40kHz / 128 = 312.5Hz, reload=4000) */
+static void bl_start_iwdg_armor_a(void)
+{
+    IWDG_WriteAccessCmd(IWDG_WriteAccess_Enable);
+    IWDG_SetPrescaler(IWDG_Prescaler_128);
+    IWDG_SetReload(4000U);
+    IWDG_ReloadCounter();
+    IWDG_Enable();
+}
+
 void IAP_2_APP(void)
 {
-    NVIC_DisableIRQ( USBHS_IRQn );
-    NVIC_ClearPendingIRQ( USBHS_IRQn );
-    NVIC_DisableIRQ( USBFS_IRQn );
-    NVIC_ClearPendingIRQ( USBFS_IRQn );
-    USBHS_Device_Init( DISABLE );
-    USBHSD->HOST_CTRL=0x00;
-    USBHSD->CONTROL=0x00;
-    USBHSD->INT_EN=0x00;
-    USBHSD->ENDP_CONFIG=0xFFffffff;
-    USBHSD->CONTROL&=~USBHS_DEV_PU_EN;
-    USBHSD->CONTROL|=USBHS_ALL_CLR|USBHS_FORCE_RST;
-    USBHSD->CONTROL=0x00;
-    USBFSD->BASE_CTRL=0x06;
-    USBFSD->INT_EN=0x00;
+    NVIC_DisableIRQ(USBHS_IRQn);
+    NVIC_ClearPendingIRQ(USBHS_IRQn);
+    NVIC_DisableIRQ(USBFS_IRQn);
+    NVIC_ClearPendingIRQ(USBFS_IRQn);
+    USBHS_Device_Init(DISABLE);
+    USBHSD->HOST_CTRL = 0x00;
+    USBHSD->CONTROL = 0x00;
+    USBHSD->INT_EN = 0x00;
+    USBHSD->ENDP_CONFIG = 0xFFffffff;
+    USBHSD->CONTROL &= ~USBHS_DEV_PU_EN;
+    USBHSD->CONTROL |= USBHS_ALL_CLR | USBHS_FORCE_RST;
+    USBHSD->CONTROL = 0x00;
+    USBFSD->BASE_CTRL = 0x06;
+    USBFSD->INT_EN = 0x00;
     Delay_Ms(50);
+
     DEBUG_PRINT("jump APP\r\n");
+
+    BL_LED_Set(0);
+    GPIO_DeInit(LED_GPIOPORT);
+#if BOOTLOADER_BTN_ENABLE
     GPIO_DeInit(BTN_GPIOPORT);
+#endif
     GPIO_DeInit(GPIOA);
     GPIO_DeInit(GPIOB);
     USART_DeInit(USART3);
+    RCC_APB2PeriphClockCmd(LED_GPIO_RCC, DISABLE);
+#if BOOTLOADER_BTN_ENABLE
     RCC_APB2PeriphClockCmd(BTN_GPIO_RCC, DISABLE);
+#endif
     RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOA, DISABLE);
-    RCC_APB2PeriphClockCmd( RCC_APB2Periph_GPIOB,DISABLE);
-    RCC_APB1PeriphClockCmd(RCC_APB1Periph_USART3,DISABLE);
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOB, DISABLE);
+    RCC_APB1PeriphClockCmd(RCC_APB1Periph_USART3, DISABLE);
     RCC_AHBPeriphClockCmd(RCC_AHBPeriph_USBHS, DISABLE);
     RCC_AHBPeriphClockCmd(RCC_AHBPeriph_USBFS, DISABLE);
     Delay_Ms(10);
+
+    /* 开启装甲 A 看门狗，防止坏固件死锁 */
+    bl_start_iwdg_armor_a();
+
     NVIC_EnableIRQ(Software_IRQn);
     NVIC_SetPendingIRQ(Software_IRQn);
 }
-/*********************************************************************
- * @fn      main
- *
- * @brief   Main program.
- *
- * @return  none
- */
+
 int main(void)
 {
-	SystemCoreClockUpdate();
-	Delay_Init();
+    uint16_t bkp_dr1;
+    uint16_t bkp_dr2;
+    uint32_t led_tick = 0;
+    uint8_t  led_on = 0;
+
+    SystemCoreClockUpdate();
+    Delay_Init();
     GPIO_Cfg_init();
-    /**SDIPRINT仅限调试的时候使用，如果有打印，下电后不重新接调试器似乎会阻塞**/
-	#ifdef DEBUGPRINT_ENABLE
-		#if (SDI_PRINT == SDI_PR_OPEN) 
-			SDI_Printf_Enable();//上位机波特率无所谓
-		#else
-			USART_Printf_Init(1000000);
-		#endif
-	#endif
-	
-	DEBUG_PRINT("SystemClk:%d\r\n",SystemCoreClock);
-	DEBUG_PRINT( "ChipID:%08x\r\n", DBGMCU_GetCHIPID() );
-	DEBUG_PRINT("IAP RevA_0.1\r\n");
 
-    /* 检查备份寄存器 BKP_DR1 一次性进 IAP 标志（不写 Flash，兼容全容量 CH32V305/307） */
-    RCC_APB1PeriphClockCmd(RCC_APB1Periph_PWR | RCC_APB1Periph_BKP, ENABLE);
-    PWR_BackupAccessCmd(ENABLE);
-    u16 bkp_req = BKP_ReadBackupRegister(BKP_DR1);
-    if (bkp_req == 0x5AA5)
-    {
-        BKP_WriteBackupRegister(BKP_DR1, 0x0000); /* 一次性标志，清除后停留在 Bootloader */
+#if defined(DEBUGPRINT_ENABLE) && (DEBUGPRINT_ENABLE == 1)
+    #if (SDI_PRINT == SDI_PR_OPEN)
+        SDI_Printf_Enable();
+    #else
+        USART_Printf_Init(1000000);
+    #endif
+#endif
+
+    DEBUG_PRINT("SystemClk:%d\r\n", SystemCoreClock);
+    DEBUG_PRINT("ChipID:%08x\r\n", DBGMCU_GetCHIPID());
+    DEBUG_PRINT("FTLINK-BL V%u.%u.%u\r\n", BL_VER_MAJOR, BL_VER_MINOR, BL_VER_PATCH);
+
+    bkp_dr1 = BL_BKP_Read(BKP_DR1);
+    bkp_dr2 = BL_BKP_Read(BKP_DR2);
+
+    /* 1. App 主动请求一次性进入 Bootloader */
+    if (bkp_dr1 == BKP_MAGIC_ENTER_BL) {
+        BL_BKP_Write(BKP_DR1, 0x0000U);
         goto bootloader_cfg;
     }
 
-    if(BTN_Check() == 0) //按住按钮上电则不跳转，等待程序更新
-    {
+    /* 2. 装甲 B：擦写中断或试启动失败 (DIRTY)，强制停留在 Bootloader */
+    if (bkp_dr2 == BKP_UPGRADE_DIRTY) {
         goto bootloader_cfg;
     }
-#if UPGRADE_MODE == UPGRADE_MODE_COMMAND
-    if (is_app_valid())
-    {
-        IAP_2_APP();
-        while(1);
-    }
-#elif UPGRADE_MODE == UPGRADE_MODE_IO
-    if(BTN_Check() == 0 && is_app_valid())
-    {
-        IAP_2_APP();
-        while(1);
+
+    /* 3. 可选硬件按键强制进入 Bootloader (默认关闭) */
+#if BOOTLOADER_BTN_ENABLE
+    if (BTN_Check() == 0) {
+        goto bootloader_cfg;
     }
 #endif
 
+    /* 4. 校验 App 有效性及启动护卫 */
+    if (is_app_valid()) {
+        if (bkp_dr2 == BKP_UPGRADE_TRIAL) {
+            /* 一次性试启动：先标 DIRTY，App 稳定运行后需清零 BKP_DR2 */
+            BL_BKP_Write(BKP_DR2, BKP_UPGRADE_DIRTY);
+        } else {
+            /* 3-strike 连续崩溃护卫 */
+            uint16_t cnt = 0;
+            if ((bkp_dr1 & 0xFFF0U) == BKP_BOOT_CNT_BASE) {
+                cnt = bkp_dr1 & 0x000FU;
+                if (cnt >= BKP_BOOT_CNT_MAX) {
+                    BL_BKP_Write(BKP_DR1, 0x0000U);
+                    goto bootloader_cfg;
+                }
+            }
+            BL_BKP_Write(BKP_DR1, (uint16_t)(BKP_BOOT_CNT_BASE | (cnt + 1U)));
+        }
+        IAP_2_APP();
+        while (1);
+    }
+
 bootloader_cfg:
+#if UART_UPDATE_ENABLE == 1
+    USART3_CFG(460800);
+#endif
+    USBHS_RCC_Init();
+    USBHS_Device_Init(ENABLE);
+    NVIC_EnableIRQ(USBHS_IRQn);
+    USBFS_Init();
 
-    #if UART_UPDATE_ENABLE==1
-    USART3_CFG(460800); 
-    #endif
-    /* USB20 device init */
-    USBHS_RCC_Init( );
-    USBHS_Device_Init( ENABLE );
-    NVIC_EnableIRQ( USBHS_IRQn );
-    USBFS_Init( );
+#if BOOTLOADER_BTN_ENABLE
+    while (BTN_Check() == 0) {
+        IWDG_ReloadCounter();
+        Delay_Ms(10);
+    }
+#endif
 
-    while(BTN_Check() == 0);//���������ⰴ����û�ͷž�ִ����ȥ�ˣ����ڴ�APP������ת������ʱ��ֹͣ����Ȼ�Ǹոմ�APP��������ֱ����תAPP����//USB���ض��˾Ϳ��Է�����
-
-	while(1)
-	{
-         #if UART_UPDATE_ENABLE==1
-        if( USART_GetFlagStatus(USART3, USART_FLAG_RXNE) != RESET){
-
+    while (1) {
+#if UART_UPDATE_ENABLE == 1
+        if (USART_GetFlagStatus(USART3, USART_FLAG_RXNE) != RESET) {
             UART_Rx_Deal();
         }
-        #endif 
-
+#endif
         IWDG_ReloadCounter();
 
-// #if UPGRADE_MODE == UPGRADE_MODE_COMMAND
-        if ((End_Flag || BTN_Check() == 0) && is_app_valid())
-         {
+        /* 2 Hz 对称闪烁 (250 ms 亮 / 250 ms 灭)，清晰指示处于 IAP 模式 */
+        Delay_Ms(10);
+        if (++led_tick >= 25U) {
+            led_tick = 0;
+            led_on = !led_on;
+            BL_LED_Set(led_on);
+        }
+
+        if (End_Flag && is_app_valid()) {
+            /* 等待 USB 最后一个 ACK 发完，标记试启动护卫后跳入新 App */
+            Delay_Ms(60);
+            BL_BKP_Write(BKP_DR2, BKP_UPGRADE_DIRTY);
+            BL_BKP_Write(BKP_DR1, (uint16_t)(BKP_BOOT_CNT_BASE | 1U));
             IAP_2_APP();
-            while(1);
-         }
-// #endif
-	}
+            while (1);
+        }
+#if BOOTLOADER_BTN_ENABLE
+        if (BTN_Check() == 0 && is_app_valid()) {
+            BL_BKP_Write(BKP_DR2, 0x0000U);
+            BL_BKP_Write(BKP_DR1, (uint16_t)(BKP_BOOT_CNT_BASE | 1U));
+            IAP_2_APP();
+            while (1);
+        }
+#endif
+    }
 }
-void jump_APP(uint32_t  addr)
+
+void jump_APP(uint32_t addr)
 {
-    __asm volatile("jr %0": :"r"(addr));
-    while(1);
+    __asm volatile("jr %0" : : "r"(addr));
+    while (1);
 }
-/*********************************************************************
- * @fn      SW_Handler
- *
- * @brief   This function handles Software exception.
- *
- * @return  none
- */
-void SW_Handler(void) {
-    // __asm("li  a6, 0x5000"); // ��ת APP
-    // __asm("jr  a6");
-    jump_APP(USER_FLASH_Base-FLASH_BASE);
-    while(1);
+
+void SW_Handler(void)
+{
+    jump_APP(USER_FLASH_Base - FLASH_BASE);
+    while (1);
 }

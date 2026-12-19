@@ -40,16 +40,31 @@ u8 RecData_Deal(void)
 
     switch ( isp_cmd_t->other.buf[0]) {
     case CMD_IAP_ERASE:
+        /* 重置全部烧录/校验状态机，防止上次中途断线残留状态污染本次升级 */
+        Program_addr = USER_FLASH_Base;
+        Verify_addr = USER_FLASH_Base;
+        CodeLen = 0;
+        Verify_Star_flag = 0;
+        End_Flag = 0;
+        BL_BKP_Write(BKP_DR2, BKP_UPGRADE_DIRTY);
         FLASH_Unlock_Fast();
         s = ERR_SUCCESS;
         break;
 
     case CMD_IAP_PROM:
+        if (Lenth > sizeof(isp_cmd_t->program.data)) {
+            s = ERR_ERROR;
+            break;
+        }
         for (i = 0; i < Lenth; i++) {
             Fast_Program_Buf[CodeLen + i] = isp_cmd_t->program.data[i];
         }
         CodeLen += Lenth;
         if (CodeLen >= 256) {
+            if ((Program_addr < USER_FLASH_Base) || ((Program_addr + 0x100U) > USER_FLASH_END)) {
+                s = ERR_ERROR;
+                break;
+            }
             FLASH_Unlock_Fast();
             FLASH_ErasePage_Fast(Program_addr);
             CH32_IAP_Program(Program_addr, (u32*) Fast_Program_Buf);
@@ -57,29 +72,33 @@ u8 RecData_Deal(void)
             for (i = 0; i < CodeLen; i++) {
                 Fast_Program_Buf[i] = Fast_Program_Buf[256 + i];
             }
-
             Program_addr += 0x100;
-
         }
         s = ERR_SUCCESS;
         break;
 
     case CMD_IAP_VERIFY:
-
-        if (Verify_Star_flag == 0) 
-        {
-        Verify_Star_flag = 1;
-          if(CodeLen != 0)
-          {
-            for (i = 0; i < (256 - CodeLen); i++) 
-            {
-                Fast_Program_Buf[CodeLen + i] = 0xff;
+        if (Verify_Star_flag == 0) {
+            Verify_Star_flag = 1;
+            if (CodeLen != 0) {
+                if ((Program_addr < USER_FLASH_Base) || ((Program_addr + 0x100U) > USER_FLASH_END)) {
+                    s = ERR_ERROR;
+                    break;
+                }
+                for (i = 0; i < (256 - CodeLen); i++) {
+                    Fast_Program_Buf[CodeLen + i] = 0xff;
+                }
+                FLASH_Unlock_Fast();
+                FLASH_ErasePage_Fast(Program_addr);
+                CH32_IAP_Program(Program_addr, (u32*) Fast_Program_Buf);
+                Program_addr += 0x100;
+                CodeLen = 0;
             }
-            FLASH_ErasePage_Fast(Program_addr);
-            CH32_IAP_Program(Program_addr, (u32*) Fast_Program_Buf);
-            CodeLen = 0;
-          }
-        }  
+        }
+        if ((Verify_addr < USER_FLASH_Base) || ((Verify_addr + Lenth) > USER_FLASH_END)) {
+            s = ERR_ERROR;
+            break;
+        }
         s = ERR_SUCCESS;
         for (i = 0; i < Lenth; i++) {
             if (isp_cmd_t->verify.data[i] != *(u8*) (Verify_addr + i)) {
@@ -87,26 +106,30 @@ u8 RecData_Deal(void)
                 break;
             }
         }
-
         Verify_addr += Lenth;
         break;
 
     case CMD_IAP_END:
+        /* 刷写正常结束：置一次性试启动标志，不再擦除旧版 CalAddr */
         Verify_Star_flag = 0;
-        End_Flag = 1;
         Program_addr = USER_FLASH_Base;
         Verify_addr = USER_FLASH_Base;
+        CodeLen = 0;
+        BL_BKP_Write(BKP_DR1, 0x0000);
+        BL_BKP_Write(BKP_DR2, BKP_UPGRADE_TRIAL);
+        FLASH_Lock_Fast();
+        End_Flag = 1;
         s = ERR_End;
-
-        FLASH_ErasePage_Fast(CalAddr & 0xFFFFFF00);
-        FLASH->CTLR |= ((uint32_t)0x00008000);
-        FLASH->CTLR |= ((uint32_t)0x00000080);
-
         break;
-    case CMD_JUMP_IAP:
 
+    case CMD_JUMP_IAP:
         s = ERR_SUCCESS;
         break;
+
+    case CMD_IAP_INFO:
+        s = ERR_INFO;
+        break;
+
     default:
         s = ERR_ERROR;
         break;
@@ -189,7 +212,7 @@ u8 UART_RecData_Deal(void)
         Program_addr = USER_FLASH_Base;
         Verify_addr = USER_FLASH_Base;
         s = ERR_End;
-        FLASH_ErasePage_Fast(CalAddr & 0xFFFFFF00);
+        BL_BKP_Write(BKP_DR2, BKP_UPGRADE_TRIAL);
         FLASH->CTLR |= ((uint32_t)0x00008000);
         FLASH->CTLR |= ((uint32_t)0x00000080);
 
@@ -207,10 +230,33 @@ u8 UART_RecData_Deal(void)
     return s;
 }
 
+void BL_BKP_Write(uint16_t reg, uint16_t val)
+{
+    RCC_APB1PeriphClockCmd(RCC_APB1Periph_PWR | RCC_APB1Periph_BKP, ENABLE);
+    PWR_BackupAccessCmd(ENABLE);
+    BKP_WriteBackupRegister(reg, val);
+}
+
+uint16_t BL_BKP_Read(uint16_t reg)
+{
+    RCC_APB1PeriphClockCmd(RCC_APB1Periph_PWR | RCC_APB1Periph_BKP, ENABLE);
+    PWR_BackupAccessCmd(ENABLE);
+    return BKP_ReadBackupRegister(reg);
+}
+
+void BL_LED_Set(u8 on)
+{
+#if LED_ACTIVE_HIGH
+    GPIO_WriteBit(LED_GPIOPORT, LED_GPIO_PIN, on ? Bit_SET : Bit_RESET);
+#else
+    GPIO_WriteBit(LED_GPIOPORT, LED_GPIO_PIN, on ? Bit_RESET : Bit_SET);
+#endif
+}
+
 /*********************************************************************
  * @fn      GPIO_Cfg_init
  *
- * @brief   GPIO init
+ * @brief   GPIO init (LED always enabled; BTN guarded by BOOTLOADER_BTN_ENABLE)
  *
  * @return  none
  */
@@ -218,29 +264,42 @@ void GPIO_Cfg_init(void)
 {
     GPIO_InitTypeDef GPIO_InitStructure;
 
+    RCC_APB2PeriphClockCmd(LED_GPIO_RCC, ENABLE);
+    GPIO_InitStructure.GPIO_Pin = LED_GPIO_PIN;
+    GPIO_InitStructure.GPIO_Speed = GPIO_Speed_10MHz;
+    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_Out_PP;
+    GPIO_Init(LED_GPIOPORT, &GPIO_InitStructure);
+    BL_LED_Set(0);
+
+#if BOOTLOADER_BTN_ENABLE
     RCC_APB2PeriphClockCmd(BTN_GPIO_RCC, ENABLE);
     GPIO_InitStructure.GPIO_Pin = BTN_GPIO_PIN;
     GPIO_InitStructure.GPIO_Mode = GPIO_Mode_IPU;
     GPIO_Init(BTN_GPIOPORT, &GPIO_InitStructure);
+#endif
 }
 
 /*********************************************************************
  * @fn      BTN_Check
  *
- * @brief   Check button state: return 1 when pressed (IAP), 0 when released (APP)
+ * @brief   Check button state: return 0 when pressed (IAP), 1 when released (APP)
  *
  * @return  0 - IAP (pressed)
  *          1 - APP (not pressed)
  */
 u8 BTN_Check(void)
 {
-    u8 i, cnt=0;
-    for(i=0; i<10; i++){
-        if(GPIO_ReadInputDataBit(BTN_GPIOPORT, BTN_GPIO_PIN)==0) cnt++;
+#if BOOTLOADER_BTN_ENABLE
+    u8 i, cnt = 0;
+    for (i = 0; i < 10; i++) {
+        if (GPIO_ReadInputDataBit(BTN_GPIOPORT, BTN_GPIO_PIN) == 0) cnt++;
         Delay_Ms(5);
     }
-    if(cnt>6) return 0;
+    if (cnt > 6) return 0;
     else return 1;
+#else
+    return 1;
+#endif
 }
 
 /*********************************************************************

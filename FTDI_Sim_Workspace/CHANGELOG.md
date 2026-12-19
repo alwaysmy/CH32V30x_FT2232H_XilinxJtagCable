@@ -2,6 +2,20 @@
 
 All notable changes to `FTDI_Sim_Workspace` (CH32V30x FT2232H/FT232H USB-JTAG & UART Emulator) are documented in this file.
 
+## [v1.4.0] - 2026-12-19
+
+### Added
+- **Bootloader V2.0 双重防变砖加固与版本元数据** (`Bootloader/`):
+  - **装甲 A (12.8 s IWDG)**：跳入 App 前开启独立看门狗，App 主循环持续喂狗，坏固件死锁自动复位回退。
+  - **装甲 B (BKP 双重护卫)**：`BKP_DR2` 跟踪 `DIRTY (0xD1A7)` / `TRIAL (0x7A1A)` 一次性试启动，`BKP_DR1` 实现 3 次连续启动未确认自动滞留 Bootloader；App 稳定运行 500 ms 后自动清零确认。
+  - 修复 `CMD_IAP_ERASE` 状态机重置、`CMD_IAP_PROM`/`VERIFY` 256 KB 上界越界检查，移除遗留 `CalAddr` Flash 擦写，新增 `CMD_IAP_INFO (0x85)` 与固定地址 `0x08004FC0` 的 `bl_info_t` 元数据，增加 2 Hz 对称 LED 闪烁。
+- **独立免驱固件升级上位机** (`tools/ftlink_upgrader.py`):
+  - 支持 `--list`、`--info`、`--trigger-only`、`--flash <hex|bin>` 与 `--gui`（Tkinter 图形界面）。
+  - 通过 FTDI 原生 D2XX 发送带内魔术指令 `0xF0` 实现免换驱动版本查询与 Bootloader 软触发，支持 `WCHIAPToolCLI.exe` 及内置 `CH375DLL64` 原生刷写回退，并在刷写前拦截低于 `0x5000` 的非法镜像防止破坏 Bootloader。
+- **硬件 UID 派生唯一序列号 (`FTDI_UID_SERIAL=ON`)** (`App/User/usbd_ftdi/ftdi_eeprom.c`, `usbd_ftdi.c`): 读取 CH32 96-bit `ESIG_UNIID` 动态生成唯一 USB 字符串序列号（`FT<6HEX>`）与 RAM 副本 FTDI EEPROM 序列号（自动重算 CRC16），彻底解决多台下载器同插 Windows 时的枚举冲突。
+- **语义化 LED 状态机与板级引脚宏化** (`App/User/board_cfg.h`, `led_status.c`): 集中宏定义 LED/按键/nRST/VREF 引脚；App 支持未枚举 1 Hz 慢闪、就绪常亮、JTAG 活动 40 ms 快闪、异常快速双闪；Bootloader 为 2 Hz 对称闪烁。
+- **Bootloader 物理按键与目标板 `nRST`/`VREF_DET` 编译选项** (`App/build_options.cmake`, `Bootloader/build_options.cmake`, `ftdi_mpsse.c`): 新增 `BOOTLOADER_BTN_ENABLE`（默认 `OFF`）、`TARGET_NRST_ENABLE`（默认 `OFF`，映射 `ADBUS4`）、`TARGET_VREF_ENABLE`（默认 `OFF`，映射 `ADBUS7`）。
+
 ## [v1.3.0] - 2026-12-19
 
 ### Added

@@ -116,3 +116,11 @@
   - Channel A (`012345A`)：实板 `XC7Z020 + DAP` BYPASS 2048 B @ 18 MHz SPI1+DMA **100% 逐位一致**。
   - Channel B (`COM12`)：6 Mbps 64 KB 串口自环 **0 误码**。
 
+
+## 7. v1.4.0 生产化工具链与 Bootloader V2.0 端到端实测
+
+- **UID 唯一序列号派生验证**：烧录 Bootloader V2.0 + App V1.4.0 后，Windows 10 专业版（10.0.19045）通过 D2XX 自动枚举出基于 96-bit 硬件 UID 派生的唯一序列号 **`1549C1A` / `1549C1B`**（UID Hash `0x331549C1`，EEPROM CRC16 校验通过），与同机旧 A7 板 `2025100501` 零冲突。
+- **免驱版本查询 (`tools/ftlink_upgrader.py --info`)**：在原生 FTDI 驱动下通过 MPSSE `0xF0` 魔术指令毫秒级回读 `App V1.4.0 | BL V2.0.0 | FT2232H (Extra Intf: NONE) | High-Speed (480M) | HWSPI=True, UID_SN=True, BTN=False, nRST=False, VREF=False`。
+- **零 WCH-Link 全流程 USB IAP 升级闭环 (`python tools/ftlink_upgrader.py --flash App/build/CH32V30x_JtagCable.hex`)**：
+  - D2XX 软触发进入 Bootloader V2.0（`4348:55E0`） -> 擦除 (`1 ms`) -> 烧录 `27,560 B` (`2,298 ms`) -> 校验 (`352 ms`) -> 自动跳转新 App -> 500 ms 稳定运行后自动清除装甲 B `BKP_DR1/DR2` -> 上位机自动回读确认 `App V1.4.0 / BL V2.0.0`，全程耗时 **6.83 s**，一次通过。
+- **功能回归**：`tests/test_usb_mpsse_suite.py` 全 7 项 **PASS**；`tests/test_jtag_bypass_spi.py` 实板 `XC7Z020 + DAP` 2048 B @ 18 MHz SPI1+DMA **100% 逐位一致**；条件编译开关全开（`BTN=ON, NRST=ON, VREF=ON`）0 警告编译通过。

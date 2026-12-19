@@ -29,7 +29,9 @@ def open_target():
         sn = nodes[i].SerialNumber
         desc = nodes[i].Description
         print(f"  [{i}] SN={sn!r} Loc=0x{nodes[i].LocId:x} ID=0x{nodes[i].ID:08x} Desc={desc!r}")
-        if sn in (TARGET_SN, TARGET_SN + b"A", b"012345A"):
+        if sn in (TARGET_SN, TARGET_SN + b"A", b"012345A") or (
+            nodes[i].ID == 0x04036010 and sn.endswith(b"A") and desc.startswith(b"rev1a_22")
+        ):
             target_idx = i
     assert target_idx is not None, f"Target SN {TARGET_SN!r} not found!"
     handle = ctypes.c_void_p()

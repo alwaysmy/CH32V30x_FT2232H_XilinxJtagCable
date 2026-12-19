@@ -134,7 +134,10 @@ int ftdi_jtag_ctrl_pending(void);
 #define RESP_BUF1 0x60
 #define STATUS_WORD 0x6032 //注意大小端
 
-extern const uint16_t ftdi_eeprom_info[];
+extern uint16_t ftdi_eeprom_info[];
+void ftdi_eeprom_init(const char *sn6);
+uint32_t ftdi_uid_hash32(void);
+void ftdi_request_bootloader_jump(void);
 
 extern void ftdev_init();
 

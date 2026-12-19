@@ -15,6 +15,8 @@
 #include "ch32v30x_it.h"
 #include "usb_config.h"
 #include "main.h"
+#include "board_cfg.h"
+#include "led_status.h"
 #include "systick_drv.h"
 #include "debug.h"
 
@@ -157,32 +159,32 @@ void JTGA_IO_Init()
     GPIO_InitStructure.GPIO_Mode = GPIO_Mode_IPU;//上拉下拉无所谓,对面是输出,这里参照原设计上拉
     GPIO_Init(JTAG_GPIOPORT, &GPIO_InitStructure);
 }
-void Btn_Init()
-{ 
+#if defined(BOOTLOADER_BTN_ENABLE) && (BOOTLOADER_BTN_ENABLE == 1)
+void Btn_Init(void)
+{
     GPIO_InitTypeDef GPIO_InitStructure = {0};
     EXTI_InitTypeDef EXTI_InitStructure = {0};
     NVIC_InitTypeDef NVIC_InitStructure = {0};
-    RCC_APB2PeriphClockCmd( RCC_APB2Periph_GPIOA|RCC_APB2Periph_AFIO, ENABLE ); //配置中断需要打开AFIO
+    RCC_APB2PeriphClockCmd(BTN_GPIO_RCC | RCC_APB2Periph_AFIO, ENABLE);
 
-    /* GPIO In Configuration: PA8) */
-    GPIO_InitStructure.GPIO_Pin = GPIO_Pin_8;
-    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_IPU; //启用上拉（注意，这根线接在FPGA上的时候，FPGA需要配置为输入或者修改Bitstream设置，空闲IO配置为上拉（默认是下拉））
-    GPIO_Init(GPIOA, &GPIO_InitStructure);
+    GPIO_InitStructure.GPIO_Pin  = BTN_GPIO_PIN;
+    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_IPU;
+    GPIO_Init(BTN_GPIO_PORT, &GPIO_InitStructure);
 
-    /* GPIOA ----> EXTI_Line0 */
-    GPIO_EXTILineConfig(GPIO_PortSourceGPIOA, GPIO_PinSource8);
-    EXTI_InitStructure.EXTI_Line = EXTI_Line8;
-    EXTI_InitStructure.EXTI_Mode = EXTI_Mode_Interrupt;
+    GPIO_EXTILineConfig(BTN_EXTI_PORT_SRC, BTN_EXTI_PIN_SRC);
+    EXTI_InitStructure.EXTI_Line    = BTN_EXTI_LINE;
+    EXTI_InitStructure.EXTI_Mode    = EXTI_Mode_Interrupt;
     EXTI_InitStructure.EXTI_Trigger = EXTI_Trigger_Falling;
     EXTI_InitStructure.EXTI_LineCmd = ENABLE;
     EXTI_Init(&EXTI_InitStructure);
 
-    NVIC_InitStructure.NVIC_IRQChannel = EXTI9_5_IRQn;
+    NVIC_InitStructure.NVIC_IRQChannel                   = BTN_EXTI_IRQn;
     NVIC_InitStructure.NVIC_IRQChannelPreemptionPriority = 1;
-    NVIC_InitStructure.NVIC_IRQChannelSubPriority = 2;
-    NVIC_InitStructure.NVIC_IRQChannelCmd = ENABLE;
+    NVIC_InitStructure.NVIC_IRQChannelSubPriority        = 2;
+    NVIC_InitStructure.NVIC_IRQChannelCmd                = ENABLE;
     NVIC_Init(&NVIC_InitStructure);
 }
+#endif
 void Periph_Init()
 {
     JTGA_IO_Init();
@@ -487,32 +489,45 @@ int main(void)
 		#endif
 	#endif
 	// 如果要兼容CH347的串口，需要使用UART7（PC2-TX PC3-RX) , 原设计为PB10-TXD PB11-RXD(USART10)
-	LED_Init();
+	led_status_init();
+#if defined(BOOTLOADER_BTN_ENABLE) && (BOOTLOADER_BTN_ENABLE == 1)
 	Btn_Init();
-    //TODO:先放这里
+#endif
     RCC_APB2PeriphClockCmd( RCC_APB2Periph_GPIOC|RCC_APB2Periph_GPIOD|RCC_APB2Periph_AFIO, ENABLE );
-	PIN_LED_OUT(1);
-    Delay_Ms(100);
+    Delay_Ms(20);
 	DEBUG_PRINT("SysClk:%d\r\n",SystemCoreClock);
 	DEBUG_PRINT( "ChipID:%08x\r\n", DBGMCU_GetCHIPID() );
     DEBUG_PRINT("Firmware: %s\r\n", BUILD_INFO);
-    PIN_LED_OUT(0);
-    // Delay_Ms(500);
-
-    // chry_ringbuffer_init(&rb,rb_rx_buffer,1024);
 
     ftdev_init();
 	usb_dc_user_init(0,0);
-    PIN_LED_OUT(1);
 	reset_timer();
     m_state = MPSSE_IDLE;
 
+    uint8_t boot_confirmed = 0;
+
 	while(1){
+        /* 持续喂狗（配合 Bootloader V2.0 装甲 A 12.8s IWDG） */
+        IWDG_ReloadCounter();
+
         // 优先在主循环上下文消化 EP0 挂起的状态变更控制请求，消除 ISR 并发竞态
         extern void ftdi_poll_pending_ctrl(void);
         ftdi_poll_pending_ctrl();
         // 按照ms计时
 		soft_timer_task(); 
+
+        /* 稳定运行 500 ms 后向 Bootloader 装甲 B 确认健康启动，清除 BKP_DR1/DR2 试启动/崩溃计数 */
+        if (!boot_confirmed && time_ms >= 500U) {
+            boot_confirmed = 1U;
+            RCC_APB1PeriphClockCmd(RCC_APB1Periph_PWR | RCC_APB1Periph_BKP, ENABLE);
+            PWR_BackupAccessCmd(ENABLE);
+            BKP_WriteBackupRegister(BKP_DR1, 0x0000U);
+            BKP_WriteBackupRegister(BKP_DR2, 0x0000U);
+        }
+
+        // 语义化 LED 状态机
+        led_status_task(time_ms);
+
         // Latency Timer 独立于 MPSSE 状态机，避免 Efinity 等不发 0x87 的上位机发生饥饿
         ftdi_timer_handle();
         // 处理从USB传输的命令队列中的命令
@@ -521,7 +536,7 @@ int main(void)
         // FT2232H Channel B (USART2 DMA) 无中断竞争轮询
         cdc_uart_poll(0);
 #endif
-        // 延迟执行 EP0 触发的系统复位 / 跳转 Bootloader（确保 USB Status 阶段正常 ACK）
+        // 延迟执行 EP0 / MPSSE 触发的系统复位 / 跳转 Bootloader（确保 USB ACK 正常发完）
         extern void ftdi_poll_pending_reset(void);
         ftdi_poll_pending_reset();
 	}
@@ -540,19 +555,24 @@ void APP_2_IAP(void)
     while(1){
     }
 }
+#if defined(BOOTLOADER_BTN_ENABLE) && (BOOTLOADER_BTN_ENABLE == 1)
 // 中断服务函数 
 void EXTI9_5_IRQHandler(void)
 {
-    // 检查是否是PA8触发的中断（不在 ISR 中调用阻塞延时）
-    if(EXTI_GetITStatus(EXTI_Line8) != RESET)
+    // 检查是否是按键触发的中断（不在 ISR 中调用阻塞延时）
+    if(EXTI_GetITStatus(BTN_EXTI_LINE) != RESET)
     {
-        EXTI_ClearITPendingBit(EXTI_Line8);
-        if(GPIO_ReadInputDataBit(GPIOA, GPIO_Pin_8) == 0)
+        EXTI_ClearITPendingBit(BTN_EXTI_LINE);
+        if(GPIO_ReadInputDataBit(BTN_GPIO_PORT, BTN_GPIO_PIN) == 0)
         {
+            RCC_APB1PeriphClockCmd(RCC_APB1Periph_PWR | RCC_APB1Periph_BKP, ENABLE);
+            PWR_BackupAccessCmd(ENABLE);
+            BKP_WriteBackupRegister(BKP_DR1, BKP_MAGIC_ENTER_BL);
             APP_2_IAP();
         }
     }
 }
+#endif
 
 
 

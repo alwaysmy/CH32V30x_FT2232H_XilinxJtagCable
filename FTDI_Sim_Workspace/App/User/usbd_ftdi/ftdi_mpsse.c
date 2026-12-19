@@ -1,8 +1,11 @@
 
 
 #include "main.h"
+#include "board_cfg.h"
+#include "led_status.h"
 #include "usbd_core.h"
 #include "ftdi.h"
+#include "usbd_ftdi.h"
 #include "ftdi_mpsse.h"
 
 #define MPSSE_DEBUG_ENABLE 0
@@ -332,6 +335,23 @@ static void set_gpio(int id, int val, int dir)
 	pd = (dir&8)? DIR_OUT : DIR_IN;
 	pv = (val&8)? 1: 0;
 	gpio_mode(TMS_GROUP, GPIO_TMS, pd, pv); //  TMS
+
+#if defined(TARGET_NRST_ENABLE) && (TARGET_NRST_ENABLE == 1)
+	{
+		GPIO_InitTypeDef gpio_init = {0};
+		gpio_init.GPIO_Pin   = TARGET_NRST_GPIO_PIN;
+		gpio_init.GPIO_Speed = GPIO_Speed_10MHz;
+		if (dir & (1U << TARGET_NRST_ADBUS_BIT)) {
+			gpio_init.GPIO_Mode = GPIO_Mode_Out_OD;
+			GPIO_Init(TARGET_NRST_GPIO_PORT, &gpio_init);
+			GPIO_WriteBit(TARGET_NRST_GPIO_PORT, TARGET_NRST_GPIO_PIN,
+			              (val & (1U << TARGET_NRST_ADBUS_BIT)) ? Bit_SET : Bit_RESET);
+		} else {
+			gpio_init.GPIO_Mode = GPIO_Mode_IPU;
+			GPIO_Init(TARGET_NRST_GPIO_PORT, &gpio_init);
+		}
+	}
+#endif
 }
 
 static int get_gpio(int id)
@@ -353,6 +373,20 @@ static int get_gpio(int id)
 
 	val |= (adbus_val & adbus_dir & 0xF0);
 	val |= ((~adbus_dir) & FTDI_ADBUS_COMPAT_MASK & 0xF0);
+
+#if defined(TARGET_NRST_ENABLE) && (TARGET_NRST_ENABLE == 1)
+	val &= ~(1 << TARGET_NRST_ADBUS_BIT);
+	if (GPIO_ReadInputDataBit(TARGET_NRST_GPIO_PORT, TARGET_NRST_GPIO_PIN) != Bit_RESET) {
+		val |= (1 << TARGET_NRST_ADBUS_BIT);
+	}
+#endif
+
+#if defined(TARGET_VREF_ENABLE) && (TARGET_VREF_ENABLE == 1)
+	val &= ~(1 << TARGET_VREF_ADBUS_BIT);
+	if (GPIO_ReadInputDataBit(TARGET_VREF_GPIO_PORT, TARGET_VREF_GPIO_PIN) != Bit_RESET) {
+		val |= (1 << TARGET_VREF_ADBUS_BIT);
+	}
+#endif
 	return val;
 }
 
@@ -367,6 +401,27 @@ int jtag_setup(void)
 	gpio_mode(TDI_GROUP, GPIO_TDI, DIR_OUT, 1); //  TDI: out
 	gpio_mode(TDO_GROUP, GPIO_TDO, DIR_IN , 1); //  TDO: in
 	gpio_mode(TMS_GROUP, GPIO_TMS, DIR_OUT, 1); //  TMS: out
+
+#if defined(TARGET_NRST_ENABLE) && (TARGET_NRST_ENABLE == 1)
+	{
+		GPIO_InitTypeDef gpio_init = {0};
+		RCC_APB2PeriphClockCmd(TARGET_NRST_GPIO_RCC, ENABLE);
+		gpio_init.GPIO_Pin   = TARGET_NRST_GPIO_PIN;
+		gpio_init.GPIO_Speed = GPIO_Speed_10MHz;
+		gpio_init.GPIO_Mode  = GPIO_Mode_IPU; /* 默认释放复位，等待上位机通过 ADBUS4 主动拉低 */
+		GPIO_Init(TARGET_NRST_GPIO_PORT, &gpio_init);
+	}
+#endif
+
+#if defined(TARGET_VREF_ENABLE) && (TARGET_VREF_ENABLE == 1)
+	{
+		GPIO_InitTypeDef gpio_init = {0};
+		RCC_APB2PeriphClockCmd(TARGET_VREF_GPIO_RCC, ENABLE);
+		gpio_init.GPIO_Pin  = TARGET_VREF_GPIO_PIN;
+		gpio_init.GPIO_Mode = GPIO_Mode_IPD; /* 悬空默认读 0，接目标板 VREF 读 1 */
+		GPIO_Init(TARGET_VREF_GPIO_PORT, &gpio_init);
+	}
+#endif
 
 	return 0;
 }
@@ -644,14 +699,21 @@ int mpsse_execute(uint8_t *req, int req_size)
 								/* 必须消耗 2 字节参数，防止后续命令流错位 */
 								m_state = MPSSE_RCV0;
 								break;
+							case 0xF0:
+								/* 免驱带内管理指令 (5 字节魔术字: 版本查询 / 软触发进入 Bootloader) */
+								m_slen = 0;
+								m_state = MPSSE_CUSTOM_F0;
+								break;
 							default:
 								jtag_write(MPSSE_BADCOMMAND_HEAD);
 								jtag_write(m_cmd);
+								led_notify_error();
 								break;
 						}
 					}
 					else 
 					{
+						led_notify_activity();
 						jtag_trans_func = NULL;
 						if (!(m_cmd & (CF_WTDI | CF_RTDO | CF_WTMS))) {
 							jtag_write(MPSSE_BADCOMMAND_HEAD);
@@ -1025,6 +1087,77 @@ int mpsse_execute(uint8_t *req, int req_size)
 				m_state = MPSSE_IDLE;
 				if (aborted) {
 					return req_size;
+				}
+				break;
+			}
+			case MPSSE_CUSTOM_F0:
+			{
+				m_buf[m_slen++] = req[rp++];
+				if (m_slen >= 4) {
+					if (m_buf[0] == 0x5AU && m_buf[1] == 0xA5U &&
+					    m_buf[2] == 0x1FU && m_buf[3] == 0x00U) {
+						/* 查询 App + Bootloader 版本与硬件配置标志 (16 字节响应) */
+						const bl_info_t *bl = (const bl_info_t *)BL_INFO_ADDR;
+						uint8_t bl_maj = 0, bl_min = 0, bl_pat = 0;
+						if (bl->magic == BL_INFO_MAGIC) {
+							bl_maj = bl->ver_major;
+							bl_min = bl->ver_minor;
+							bl_pat = bl->ver_patch;
+						}
+						uint8_t hw_flags = 0;
+#if (USE_HWSPI == 1)
+						hw_flags |= (1U << 0);
+#endif
+#if defined(FTDI_FORCE_USB_FS) && (FTDI_FORCE_USB_FS == 1)
+						hw_flags |= (1U << 1);
+#endif
+#if defined(BOOTLOADER_BTN_ENABLE) && (BOOTLOADER_BTN_ENABLE == 1)
+						hw_flags |= (1U << 2);
+#endif
+#if defined(TARGET_NRST_ENABLE) && (TARGET_NRST_ENABLE == 1)
+						hw_flags |= (1U << 3);
+#endif
+#if defined(TARGET_VREF_ENABLE) && (TARGET_VREF_ENABLE == 1)
+						hw_flags |= (1U << 4);
+#endif
+#if defined(FTDI_UID_SERIAL) && (FTDI_UID_SERIAL == 1)
+						hw_flags |= (1U << 5);
+#endif
+#if (FTDI_DEV != FT232H)
+						hw_flags |= (1U << 6);
+#endif
+						uint8_t extra_intf = 0;
+#if defined(FTDI_EXTRA_INTF_HID) && (FTDI_DEV != FT232H)
+						extra_intf = 1;
+#elif defined(FTDI_EXTRA_INTF_WINUSB) && (FTDI_DEV != FT232H)
+						extra_intf = 2;
+#endif
+						uint32_t uid_h = ftdi_uid_hash32();
+						uint8_t resp[16] = {
+							0xACU, 0xF0U,
+							(uint8_t)APP_VER_MAJOR, (uint8_t)APP_VER_MINOR, (uint8_t)APP_VER_PATCH,
+							bl_maj, bl_min, bl_pat,
+							hw_flags, extra_intf,
+							(uint8_t)(uid_h >> 24), (uint8_t)(uid_h >> 16),
+							(uint8_t)(uid_h >> 8),  (uint8_t)(uid_h),
+							(uint8_t)(g_usb_mps == USB_HS_PACKET_SIZE ? 1U : 0U),
+							0x55U
+						};
+						jtag_write_bulk(resp, sizeof(resp));
+						jtag_flush_resp(0);
+					} else if (m_buf[0] == 0x5AU && m_buf[1] == 0xA5U &&
+					           m_buf[2] == 0xB0U && m_buf[3] == 0x07U) {
+						/* 免驱软触发进入 Bootloader (先回 4 字节 ACK 再延迟 30 ms 复位) */
+						uint8_t ack[4] = { 0xACU, 0xB0U, 0x07U, 0x55U };
+						jtag_write_bulk(ack, sizeof(ack));
+						jtag_flush_resp(0);
+						ftdi_request_bootloader_jump();
+					} else {
+						jtag_write(MPSSE_BADCOMMAND_HEAD);
+						jtag_write(0xF0U);
+						led_notify_error();
+					}
+					m_state = MPSSE_IDLE;
 				}
 				break;
 			}

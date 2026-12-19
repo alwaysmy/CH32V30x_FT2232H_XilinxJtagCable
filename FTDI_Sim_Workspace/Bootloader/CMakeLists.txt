@@ -59,6 +59,8 @@ set(CMAKE_CXX_OUTPUT_EXTENSION .o)
 
 project("${PROJECT_NAME}" LANGUAGES C ASM CXX)
 
+include("${CMAKE_CURRENT_SOURCE_DIR}/build_options.cmake")
+
 # Use relative path
 add_compile_options(-fmacro-prefix-map=${CMAKE_SOURCE_DIR}=..)
 

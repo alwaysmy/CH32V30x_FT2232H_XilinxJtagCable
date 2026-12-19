@@ -104,6 +104,7 @@
 #define MPSSE_RCV0              6
 #define MPSSE_RCV1              7
 #define MPSSE_ERROR             8
+#define MPSSE_CUSTOM_F0         11
 
 
 

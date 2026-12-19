@@ -5,7 +5,10 @@
 #include "ch32v30x.h"
 // #include "cherryrb/chry_ringbuffer.h"
 
-#define FIRMWARE_VERSION "V0.0.4"
+#define APP_VER_MAJOR    1U
+#define APP_VER_MINOR    4U
+#define APP_VER_PATCH    0U
+#define FIRMWARE_VERSION "V1.4.0"
 #define BUILD_INFO FIRMWARE_VERSION " (" __DATE__ " " __TIME__ ")"
 
 #ifndef DEBUGPRINT_ENABLE

@@ -79,6 +79,7 @@ set(SRC_FILES
 "${CMAKE_CURRENT_SOURCE_DIR}/User/ch32v30x_it.c"
 "${CMAKE_CURRENT_SOURCE_DIR}/User/flash.c"
 "${CMAKE_CURRENT_SOURCE_DIR}/User/iap.c"
+"${CMAKE_CURRENT_SOURCE_DIR}/User/led_status.c"
 "${CMAKE_CURRENT_SOURCE_DIR}/User/main.c"
 "${CMAKE_CURRENT_SOURCE_DIR}/User/system_ch32v30x.c"
 "${CMAKE_CURRENT_SOURCE_DIR}/User/systick_drv.c"

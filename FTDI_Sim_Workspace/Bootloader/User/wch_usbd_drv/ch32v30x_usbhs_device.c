@@ -656,7 +656,10 @@ void DevEPhs_OUT_Deal(UINT8 l) {
     UINT8 s, EP2_Tx_Cnt;
     memcpy(EP2_Rx_Buffer, Ep2Buffer, l);
     s = RecData_Deal();
-    if (s != ERR_End) {
+    if (s == ERR_INFO) {
+        memcpy(&Ep2Buffer[64], &g_bl_info, sizeof(bl_info_t));
+        DevEPhs_IN_Deal((UINT8)sizeof(bl_info_t));
+    } else if (s != ERR_End) {
         Ep2Buffer[64] = 0x00;
         if (s == ERR_ERROR)
             Ep2Buffer[65] = 0x01;
@@ -664,7 +667,6 @@ void DevEPhs_OUT_Deal(UINT8 l) {
             Ep2Buffer[65] = 0x00;
         EP2_Tx_Cnt = 2;
         DevEPhs_IN_Deal(EP2_Tx_Cnt);
-
     }
 }
 

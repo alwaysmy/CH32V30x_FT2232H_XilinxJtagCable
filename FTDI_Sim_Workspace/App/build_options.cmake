@@ -29,6 +29,18 @@ set(OC_TEST_MHZ "0" CACHE STRING "Optional MCU overclock frequency in MHz (0=144
 # 6. USART3 (PB10) 调试日志输出开关：OFF (生产推荐) | ON
 option(DEBUGPRINT_ENABLE "Enable USART3 debug printf output" OFF)
 
+# 7. 基于 CH32 96-bit 硬件 UID 自动派生唯一 USB/EEPROM 序列号：ON (防止多设备冲突) | OFF
+option(FTDI_UID_SERIAL "Derive unique USB & EEPROM Serial Number from CH32 96-bit UID" ON)
+
+# 8. 物理 Bootloader 触发按键 (PA8 EXTI) 开关：OFF (默认关闭，推荐免拆机软触发) | ON
+option(BOOTLOADER_BTN_ENABLE "Enable physical Bootloader trigger button (PA8)" OFF)
+
+# 9. 目标板硬件复位 nRST 输出 (ADBUS4 / PB0) 开关：OFF | ON
+option(TARGET_NRST_ENABLE "Enable target board hardware nRST output on ADBUS4" OFF)
+
+# 10. 目标板供电状态监测 VREF_DET 输入 (ADBUS7 / PB1) 开关：OFF | ON
+option(TARGET_VREF_ENABLE "Enable target board VREF presence sense on ADBUS7" OFF)
+
 # ------------------------------------------------------------------------------
 # 参数校验与宏注入
 # ------------------------------------------------------------------------------
@@ -68,4 +80,28 @@ else()
     add_compile_definitions(DEBUGPRINT_ENABLE=0)
 endif()
 
-message(STATUS "FTDI_Sim Build Config: FTDI_DEV=${FTDI_DEV}, FTDI_EXTRA_INTF=${FTDI_EXTRA_INTF}, FTDI_FORCE_USB_FS=${FTDI_FORCE_USB_FS}, USE_HWSPI=${USE_HWSPI}, OC_TEST_MHZ=${OC_TEST_MHZ}, DEBUGPRINT_ENABLE=${DEBUGPRINT_ENABLE}")
+if(FTDI_UID_SERIAL)
+    add_compile_definitions(FTDI_UID_SERIAL=1)
+else()
+    add_compile_definitions(FTDI_UID_SERIAL=0)
+endif()
+
+if(BOOTLOADER_BTN_ENABLE)
+    add_compile_definitions(BOOTLOADER_BTN_ENABLE=1)
+else()
+    add_compile_definitions(BOOTLOADER_BTN_ENABLE=0)
+endif()
+
+if(TARGET_NRST_ENABLE)
+    add_compile_definitions(TARGET_NRST_ENABLE=1)
+else()
+    add_compile_definitions(TARGET_NRST_ENABLE=0)
+endif()
+
+if(TARGET_VREF_ENABLE)
+    add_compile_definitions(TARGET_VREF_ENABLE=1)
+else()
+    add_compile_definitions(TARGET_VREF_ENABLE=0)
+endif()
+
+message(STATUS "FTDI_Sim Build Config: FTDI_DEV=${FTDI_DEV}, FTDI_EXTRA_INTF=${FTDI_EXTRA_INTF}, FTDI_FORCE_USB_FS=${FTDI_FORCE_USB_FS}, USE_HWSPI=${USE_HWSPI}, OC_TEST_MHZ=${OC_TEST_MHZ}, UID_SN=${FTDI_UID_SERIAL}, BTN=${BOOTLOADER_BTN_ENABLE}, NRST=${TARGET_NRST_ENABLE}, VREF=${TARGET_VREF_ENABLE}, DEBUG=${DEBUGPRINT_ENABLE}")
