@@ -472,3 +472,22 @@
   ```powershell
   python FTDI_Sim_Workspace/scripts/ag32/test_ag32vf303_swd.py --serial XL1549C1W --mode all
   ```
+
+## 19. STM32G031（Cortex-M0+）36 MHz SWD 全挡位扫频与 Flash 烧录实测（2026-12-20）
+
+将 **STM32G031**（`DPIDR = 0x0BC11477`，`CPUID = 0x410CC601` Cortex-M0+，`DBGMCU_IDCODE = 0x10016466` Rev Z，`64 KiB Flash`）接入 PMODMaster（`XL1549C1W`，标频 `144 MHz` + `SWD_SPI_DUAL_WIRE=ON` + 写后 2-idle 固件），使用 `scripts/stm32/test_stm32g031_swd.py` 完成全挡位 pyOCD / OpenOCD 扫频与 Flash 无损擦写校验：
+
+| SWCLK 请求挡位 | pyOCD 4 KiB SRAM 写 / 读 | pyOCD 64 KiB Flash 读 | OpenOCD 4 KiB SRAM 写 | OpenOCD 64 KiB Flash 回读 | 结果 |
+|---|---|---|---|---|---|
+| `1.0 MHz`（`562.5 kHz`） | `44.8 / 43.1 KiB/s` | `43.0 KiB/s` | `45.8 KiB/s` | `47.2 KiB/s` | **PASS** |
+| `2.25 MHz` | `151.0 / 131.8 KiB/s` | `136.1 KiB/s` | `152.2 KiB/s` | `158.0 KiB/s` | **PASS** |
+| `4.5 MHz` | `254.2 / 217.9 KiB/s` | `224.0 KiB/s` | `257.2 KiB/s` | `278.8 KiB/s` | **PASS** |
+| `9.0 MHz` | `399.4 / 323.7 KiB/s` | `324.1 KiB/s` | `399.9 KiB/s` | `446.7 KiB/s` | **PASS** |
+| `18.0 MHz` | `586.6 / 452.5 KiB/s` | `477.5 KiB/s` | `649.1 KiB/s` | `688.9 KiB/s` | **PASS** |
+| **`36.0 MHz`** | **`905.3 / 623.2 KiB/s`** | **`636.2 KiB/s`** | **`1,000.0 KiB/s`** | **`1,251.8 KiB/s` (`51.1 ms`)** | **PASS** |
+
+- **全粒度与 Flash 烧录验证**：全挡位同步通过 8-bit 非对齐、16-bit、32-bit 单字读写及 `halt / PC / SP / resume` 核寄存器控制；`36.0 MHz` 下对末 4 KiB Flash（`0x0800F000`，2 页）执行 `flash write_image erase`（`36.0 KiB/s`，受片上页擦/编程耗时主导）+ `verify_image`（`173.7 KiB/s`）+ 原空白态还原全通，同步验证 §18 引入的写后 2-idle 修复对标准 ARM 36 MHz 高速链路零回归。
+- **复现脚本与命令**：
+  ```powershell
+  python FTDI_Sim_Workspace/scripts/stm32/test_stm32g031_swd.py --serial XL1549C1W --mode all
+  ```
