@@ -392,3 +392,29 @@
 | 纯 SWD 9 MHz 连续压测 | RP2040 9 MHz 连续块传输 | `90.2 s` / `362` 轮 | `86,880` 包 / `28.3 MiB` | `0` | **PASS** |
 | **UART 动态波特率全档位回归** | `9600 / 115200 / 921600 / 1.5M / 2M / 3M / 4.5M / 6M bps` × 5 轮（PA2↔PA3 硬件环回） | `40` 次独立开关口切换 | 全档位 100% 字节一致（`6M` 单发 10 min `5.95 Mbps` 线速率） | `0` | **40/40 PASS** |
 | **真实业务三路满载并发 + 并发后重开串口** | **Vivado 36 MHz Bitstream×3 + VIO + ILA** + **UART 6 Mbps** + **RP2040 18 MHz BootROM(16 KB)+XIP Flash(64 KB)+SRAM(4 KB R/W)**，结束后立即 `9600~6M` 5 档重开 | **`69.49 s`** | JTAG: `3346/3363/3377 ms` (`9.58~9.67 Mbps`), `DONE=1 CRC_ERR=0`, VIO `a5/3c/f0/5a` PASS, ILA `23,494 B` PASS；UART: **`32.41 MB` (`4.66 Mbps` 线速率 / `3.73 Mbps` 净载荷, `7,913` 块)**；SWD: **`30.73 MB` (`431.8 KiB/s`, BootROM×749 / XIP×188 / SRAM×749)**；并发后 5 档重开 `5/5 PASS` | **三路均为 `err = 0`** | **OVERALL PASS** |
+
+
+## 16. 零损失资源优化、按板型拆分链接脚本与中优先级功能实机补测（2026-12-20）
+
+### 16.1 零损失资源优化与 Bootloader 加固
+- **`.noncacheable` 归入 `.bss`**：CH32V305/V307（QingKe V4F）无 D-Cache，置空 `App/User/usbd_ftdi/usb_config.h` 中的 `USB_NOCACHE_RAM_SECTION`（解决孤立段白占 `16,960 B` Flash 且冷启未清零的问题），同步开启 `CONFIG_USB_MEMCPY_DISABLE` 并定义 `USB_NUM_BIDIR_ENDPOINTS = 8` 精确匹配硬件端点数。
+- **LED 宏开关与 32 位时间戳优化**：`App/User/board_cfg.h`、`App/build_options.cmake` 与 `tools/XLinkStudio` 补齐 `LED_STATUS_ENABLE` 开关；`App/User/led_status.c` 改用 `(uint32_t)now_ms` 消除 libgcc `__udivdi3` / `__umoddi3`（省 `1,846 B` Flash）。
+- **按板型拆分链接脚本**：新增 `App/Ld/Link_V307_64K.ld`（`236K Flash / 64K RAM`）供 `BOARD_PROFILE=PMODMASTER` 使用，`A7_CH32V305` 保持 `App/Ld/Link.ld`（`108K Flash / 32K RAM`）。
+- **Bootloader IWDG 完善**：`Bootloader/User/main.c` 的 `bl_start_iwdg_armor_a()` 对齐 EmoeDAQ IAP，补齐 `RCC_LSICmd(ENABLE)` 与 `LSIRDY / PVU / RVU` 带超时等待。
+
+| 构建配置 | `text` | `data` | `bss` | Flash (`text+data`) | RAM (`data+bss+2K栈`) | 相对优化前 |
+|---|---|---|---|---|---|---|
+| `PMODMASTER` 优化前 (`6b808a2`) | `36,912 B` | `17,140 B` | `13,184 B` | `54,052 B` | `32,372 B` | 基线 |
+| **`PMODMASTER` 优化后** | **`33,816 B`** | **`180 B`** | **`29,816 B`** | **`33,996 B`** | **`32,044 B`**（64K 余 `33.5 KB`） | **Flash `-20,056 B` (`-37.1%`)，RAM `-328 B`** |
+| **`A7_CH32V305` 优化后** | **`20,196 B`** | **`132 B`** | **`21,484 B`** | **`20,328 B`** | **`23,664 B`**（32K 余 `9.1 KB`） | — |
+
+### 16.2 中优先级功能实机补测与优化后回归（`scripts/test_mid_priority_coverage.py`）
+将优化后的 Bootloader + App 刷入 PMODMaster（`1549C1A` / `COM14` / `XL1549C1W`）实测：
+
+| 测试项 | 验证内容与实测数据 | 结果 |
+|---|---|---|
+| **FTDI EEPROM (`SIO_READ_EEPROM 0x90`)** | 通过 `ftd2xx.dll` `FT_ReadEE` 读取 `93C46` 全部 64 字：`Words[0..7]=0x0801, 0x0403, 0x6010, ...`，UID SN `1549C1` 匹配 USB `1549C1A`，`CalcCRC = Stored[63] = 0x2EA6`（确认 `wIndex` 协议无误） | **PASS** |
+| **MPSSE 扩展指令环回 (`0x84`)** | 覆盖 `0x31/34/39/3C`（字节 R/W）、`0x33/36/3B/3E`（位 R/W）、`0x10/11`（纯写）、`0x20/24`（纯读）、`0x80~85`（GPIO/环回）、`0x8A/8B`（5 分频开关）、`0x8E/8F`（纯时钟）、`0xAA`（非法指令回显 `0xFA 0xAA`） | **PASS** |
+| **UART 帧格式与高速回环 (`COM14`)** | `8N1 / 8E1 / 8O1 / 8N2`（`115200 bps`）及 `8N1 @ 6 Mbps` 各 `1,024 B` 硬件自环，100% 字节一致 | **PASS** |
+| **CMSIS-DAP v2 原始 WinUSB 命令** | `DAP_Info`（Vendor=`XLink`, Product=`XLink CMSIS-DAP v2`, Serial=`XL1549C1W`, FW=`2.1.0`, Caps=`0x01`, PktCnt=`8`, PktSz=`512`）、`DAP_HostStatus`、`DAP_Delay (5000 us)`、`DAP_SWJ_Pins`、`DAP_ExecuteCommands (0x7F)` 3 条命令批处理 | **PASS** |
+| **RP2040 18 MHz SWD 回归** | `pyOCD` `read32 0x00000000` 正确读回 `0x20041f00`，确认 `.noncacheable → .bss` 零回归 | **PASS** |

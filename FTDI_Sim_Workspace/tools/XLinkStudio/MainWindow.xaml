@@ -162,7 +162,8 @@
                                             <ComboBox x:Name="CmbExtraIntf" Width="110" SelectionChanged="ConfigControl_Changed"/>
                                         </StackPanel>
                                         <StackPanel Orientation="Horizontal" Margin="0,3">
-                                            <TextBlock Text="状态 LED:" Width="80" VerticalAlignment="Center"/>
+                                            <CheckBox x:Name="ChkLedEnable" Content="状态 LED:" Width="80" VerticalAlignment="Center" IsChecked="True"
+                                                      Checked="ConfigControl_Changed" Unchecked="ConfigControl_Changed"/>
                                             <ComboBox x:Name="CmbLedPort" Width="78" Margin="0,0,4,0" SelectionChanged="ConfigControl_Changed"/>
                                             <ComboBox x:Name="CmbLedPin" Width="54" Margin="0,0,6,0" SelectionChanged="ConfigControl_Changed"/>
                                             <CheckBox x:Name="ChkLedHigh" Content="高亮" VerticalAlignment="Center" IsChecked="True"

@@ -37,13 +37,19 @@
 #define CONFIG_USB_ALIGN_SIZE 4
 #endif
 
-/* attribute data into no cache ram */
-#define USB_NOCACHE_RAM_SECTION __attribute__((section(".noncacheable")))
+/* CH32V305/V307 (QingKe V4F) has no D-Cache; keep empty so USB DMA buffers
+ * land in .bss (zero-initialized at boot and zero Flash footprint). */
+#define USB_NOCACHE_RAM_SECTION
+
+/* CH32V305/V307 USBHS hardware has 8 bidirectional endpoints (UEP0..UEP7). */
+#ifndef USB_NUM_BIDIR_ENDPOINTS
+#define USB_NUM_BIDIR_ENDPOINTS 8
+#endif
 
 /* use usb_memcpy default for high performance but cost more flash memory.
- * And, arm libc has a bug that memcpy() may cause data misalignment when the size is not a multiple of 4.
+ * On RISC-V newlib-nano, standard memcpy avoids 3x duplicate usb_memcpy.isra.0 (~1.2 KB Flash).
 */
-// #define CONFIG_USB_MEMCPY_DISABLE
+#define CONFIG_USB_MEMCPY_DISABLE
 
 /* ================= USB Device Stack Configuration ================ */
 

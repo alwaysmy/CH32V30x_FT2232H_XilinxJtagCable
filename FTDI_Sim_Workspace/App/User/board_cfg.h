@@ -7,7 +7,11 @@
  * 硬件引脚集中宏定义 (板级改版仅需修改本文件或通过 CMake -D 覆盖)
  * ============================================================================ */
 
-/* 1. 状态指示 LED (默认 PC8, 高电平点亮) */
+/* 1. 状态指示 LED (默认开启, PC8, 高电平点亮) */
+#ifndef LED_STATUS_ENABLE
+#define LED_STATUS_ENABLE  1
+#endif
+
 #ifndef LED_GPIO_RCC
 #define LED_GPIO_RCC       RCC_APB2Periph_GPIOC
 #define LED_GPIO_PORT      GPIOC

@@ -41,12 +41,23 @@ static int is_app_valid(void)
     return (app_entry != 0xE339E339U && app_entry != 0xFFFFFFFFU && app_entry != 0x00000000U);
 }
 
-/* 装甲 A：跳入 App 前开启 ~12.8s IWDG (LSI ~40kHz / 128 = 312.5Hz, reload=4000) */
+/* 装甲 A：跳入 App 前开启 ~12.8s IWDG (LSI ~40kHz / 128 = 312.5Hz, reload=4000)
+ * 对齐 EmoeDAQ IAP：显式使能 LSI 并带超时等待 LSIRDY / PVU / RVU 就绪 */
 static void bl_start_iwdg_armor_a(void)
 {
+    uint32_t t = 100000U;
+    RCC_LSICmd(ENABLE);
+    while (RCC_GetFlagStatus(RCC_FLAG_LSIRDY) == RESET && t--) {}
+
     IWDG_WriteAccessCmd(IWDG_WriteAccess_Enable);
+    t = 100000U;
+    while (IWDG_GetFlagStatus(IWDG_FLAG_PVU) != RESET && t--) {}
     IWDG_SetPrescaler(IWDG_Prescaler_128);
+
+    t = 100000U;
+    while (IWDG_GetFlagStatus(IWDG_FLAG_RVU) != RESET && t--) {}
     IWDG_SetReload(4000U);
+
     IWDG_ReloadCounter();
     IWDG_Enable();
 }

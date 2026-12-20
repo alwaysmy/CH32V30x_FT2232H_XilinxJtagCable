@@ -51,6 +51,9 @@ option(TARGET_NRST_ENABLE "Enable target board hardware nRST output on ADBUS4" O
 # 10. 目标板供电状态监测 VREF_DET 输入 (ADBUS7 / PB1) 开关：OFF | ON
 option(TARGET_VREF_ENABLE "Enable target board VREF presence sense on ADBUS7" OFF)
 
+# 11. 状态指示 LED 开关：ON (默认开启) | OFF (省引脚/低功耗)
+option(LED_STATUS_ENABLE "Enable status indicator LED" ON)
+
 # ------------------------------------------------------------------------------
 # 参数校验与宏注入
 # ------------------------------------------------------------------------------
@@ -112,6 +115,12 @@ if(TARGET_VREF_ENABLE)
     add_compile_definitions(TARGET_VREF_ENABLE=1)
 else()
     add_compile_definitions(TARGET_VREF_ENABLE=0)
+endif()
+
+if(LED_STATUS_ENABLE)
+    add_compile_definitions(LED_STATUS_ENABLE=1)
+else()
+    add_compile_definitions(LED_STATUS_ENABLE=0)
 endif()
 
 if(SWD_SPI_DUAL_WIRE)

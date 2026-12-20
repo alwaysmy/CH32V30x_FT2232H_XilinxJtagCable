@@ -22,6 +22,7 @@ public sealed class MpssePinConfig
 public sealed class BoardBuildConfig
 {
     // LED & Bootloader button
+    public bool LedEnable { get; set; } = true;
     public string LedPort { get; set; } = "GPIOC";
     public int LedPin { get; set; } = 8;
     public bool LedActiveHigh { get; set; } = true;
@@ -121,7 +122,8 @@ public static class CodeGenerator
             }
         }
 
-        Claim(FmtPin(cfg.LedPort, cfg.LedPin), "状态 LED");
+        if (cfg.LedEnable)
+            Claim(FmtPin(cfg.LedPort, cfg.LedPin), "状态 LED");
         if (cfg.BootBtnEnable)
             Claim(FmtPin(cfg.BootBtnPort, cfg.BootBtnPin), "Bootloader 按键");
 
@@ -169,6 +171,10 @@ public static class CodeGenerator
         sb.AppendLine(" * ============================================================================ */");
         sb.AppendLine();
         sb.AppendLine($"/* 1. 状态指示 LED ({FmtPin(cfg.LedPort, cfg.LedPin)}, {(cfg.LedActiveHigh ? "高电平点亮" : "低电平点亮")}) */");
+        sb.AppendLine("#ifndef LED_STATUS_ENABLE");
+        sb.AppendLine($"#define LED_STATUS_ENABLE  {(cfg.LedEnable ? 1 : 0)}");
+        sb.AppendLine("#endif");
+        sb.AppendLine();
         sb.AppendLine("#ifndef LED_GPIO_RCC");
         sb.AppendLine($"#define LED_GPIO_RCC       {PortToRcc(cfg.LedPort)}");
         sb.AppendLine($"#define LED_GPIO_PORT      {cfg.LedPort}");
@@ -344,6 +350,7 @@ option(FTDI_UID_SERIAL "Derive unique USB & EEPROM Serial Number from CH32 96-bi
 option(BOOTLOADER_BTN_ENABLE "Enable physical Bootloader trigger button" {{OnOff(cfg.BootBtnEnable)}})
 option(TARGET_NRST_ENABLE "Enable target board hardware nRST output on ADBUS4" {{OnOff(adbus4.Enabled)}})
 option(TARGET_VREF_ENABLE "Enable target board VREF presence sense on ADBUS7" {{OnOff(adbus7.Enabled)}})
+option(LED_STATUS_ENABLE "Enable status indicator LED" {{OnOff(cfg.LedEnable)}})
 option(SWD_SPI_DUAL_WIRE "Enable dual-wire SWD (PB15 MOSI + 470R + PB14 MISO)" {{OnOff(cfg.SwdDualWire)}})
 
 if(FTDI_DEV STREQUAL "FT2232H")
@@ -404,6 +411,12 @@ if(TARGET_VREF_ENABLE)
     add_compile_definitions(TARGET_VREF_ENABLE=1)
 else()
     add_compile_definitions(TARGET_VREF_ENABLE=0)
+endif()
+
+if(LED_STATUS_ENABLE)
+    add_compile_definitions(LED_STATUS_ENABLE=1)
+else()
+    add_compile_definitions(LED_STATUS_ENABLE=0)
 endif()
 
 if(SWD_SPI_DUAL_WIRE)

@@ -51,3 +51,35 @@
   - 门禁：GPIO 与 SPI 输出逐位一致、逻辑分析仪确认无切线毛刺，通过 Vivado 识别/烧录/VIO/ILA (>=10 min)/Efinity 5 项回归。
 - **Step 3b（USART2 PA2/PA3 自环 → 双通道并发压测）**：修复 `cdc_uart.c` 负数 `memcpy` 与 IDLE/DMA 并发消费，先在 `J103` Pin 9/10 (`PA2 <-> PA3`) 自环跑通 9600~3 Mbps 双向零误码，再进行 Ch A ILA + Ch B 串口满载并发压测。
 - **Step B（Bootloader 独立闭环，可在 Step 1a 后并行）**：锁紧 Bootloader Link.ld 到 20 KB、迁移 `BKP_DRx` 一次性进 BL 标志、EP0 状态阶段完成后在主循环执行复位、补齐 IAP 地址上界检查与镜像完整性校验（断电可恢复）。
+
+
+## 4. 后续演进：自研 WCH-LinkE（RV + SDI）共存规划与 CH32V305 资源预算
+
+### 4.1 WCH-LinkE（仅 RV + SDI）同机常驻共存方案
+- **定位与驱动路线**：采用自研 WCH-LinkE（仅保留 RISC-V + SDI 调试通道）实现，**不追求兼容官方 `1A86:8010/8012` VID/PID**，而是绑定自定义 USB 接口 + 自维护 OpenOCD 分支驱动。因此可与 FTDI（FPGA JTAG）及 CMSIS-DAP v2（ARM SWD）在单颗 CH32V305/307 上**同机常驻共存**，直接适配 CH32 + FPGA 混合开发板。
+- **CH32V305/307 USBHS 硬件端点约束（共 8 对：`UEP0 ~ UEP7`）**：
+  - 当前三接口已占：`EP0`（控制）、`EP1 IN / EP2 OUT`（FTDI Ch A JTAG）、`EP3 IN / EP4 OUT`（FTDI Ch B UART）、`EP5 IN/OUT`（CMSIS-DAP v2 WinUSB）。
+  - 剩余硬件端点：`EP6`、`EP7`（2 对双向端点）。
+  - **共存/取舍策略**：
+    1. **方案 A（四接口全量常驻）**：自研 WCH-LinkE（RV+SDI）收口为 1 对 Bulk 端点（`EP6 IN/OUT`，可选 `EP7` 作辅助端点），即可与 `FT2232H + CMSIS-DAP v2` 硬件无冲突共存。
+    2. **方案 B（按板型编译取舍）**：若需更多端点或严格控制 CH32V305 RAM，可通过现有编译开关灵活裁剪——例如 `FT232H（单 JTAG）+ WCH-LinkE + DAP`（释放 Ch B UART 的 `EP3/EP4` 与 ~13 KB RAM），或 `FT2232H + WCH-LinkE`（释放 DAP 的 `EP5` 与 ~8 KB RAM）。
+
+### 4.2 CH32V305（32 KB RAM）资源优化与裁剪 Trade-off
+- **已落地的零损失优化（无功能/性能副作用）**：
+  - `USB_NOCACHE_RAM_SECTION` 置空：CH32V305/307（QingKe V4F）无 D-Cache，所有 USB DMA 缓冲归入 `.bss`（自动清零，Flash 直降 `16.6 KB`）。
+  - `CONFIG_USB_MEMCPY_DISABLE` + `led_status.c` 32 位时间戳除法：消除 3 份 `usb_memcpy.isra.0` 及 `__udivdi3`/`__umoddi3`（Flash 再降 `~3.1 KB`）。
+  - `USB_NUM_BIDIR_ENDPOINTS = 8`：精确匹配 CH32 USBHS 硬件 8 端点（RAM 降 `328 B`）。
+  - 链接脚本按板型拆分：`PMODMASTER` 使用 `App/Ld/Link_V307_64K.ld`（`236K Flash / 64K RAM`），`A7_CH32V305` 保持 `App/Ld/Link.ld`（`108K Flash / 32K RAM`）。
+- **CH32V305 32 KB RAM 进一步裁剪旋钮（接入 WCH-LinkE 时按需启用，收益与代价对照）**：
+
+| 宏配置旋钮 | 建议调整 | 节省 RAM | 代价 / 副作用（Trade-off） |
+|---|---|---|---|
+| `CONFIG_USBDEV_REQUEST_BUFFER_LEN` | `512 → 256` | `256 B` | EP0 单次控制传输缓冲上限降至 `256 B`；当前最大描述符为 MS OS 2.0（`~178 B`）够用，但后续若接入 WCH-LinkE 后复合配置描述符 + MS OS 2.0 描述符超过 `256 B` 就会截断，需同步核算长度 |
+| `DAP_PACKET_COUNT` | `8 → 4` | `4,096 B` | CMSIS-DAP v2 异步流水深度减半：`pyOCD`（基本同步）几乎无感，但原生异步 WinUSB / 高并发 `QD=8` 吞吐在主机调度抖动时更容易出现管线饥饿，峰值速率预计小幅回落（约 5%~15%） |
+| `UART_IN_RING_CNT` | `8 → 4` | `2,048 B` | Ch B UART USB IN 待发队列由 `4 KB` 减为 `2 KB`：在 `<= 3 Mbps` 单发或轻度并发下无影响，但在 `6 Mbps` + JTAG/SWD 三路满载并发且主机读 IN 偶发延迟（>3 ms）时，抗抖动余量减半，更容易反压到 RX DMA 环 |
+| `UART_RX_DMA_SIZE` | `8192 → 4096` | `4,096 B` | USART2 RX 循环 DMA 吸收窗口减半（`6 Mbps` 下满缓冲时间由 `13.6 ms` 降至 `6.8 ms`）：若主机连续阻塞超过 ~6 ms 或其他高优先级热路径长时间占用 CPU，高波特率（`4.5~6 Mbps`）下可能触发 RX 绕回覆写丢字节；`<= 2 Mbps` 下余量依然充裕（`>= 20 ms`） |
+
+### 4.3 暂缓项与 Bootloader 差异备忘
+- **明确不计划支持**：CMSIS-DAP SWO、CMSIS-DAP JTAG 模式、FTDI EEPROM 写入。
+- **暂缓实测项**：USB Suspend/Resume 低功耗路径、12 路扩展 MPSSE GPIO（当前默认关闭）、IAP 刷写中途断电故障注入。
+- **Bootloader 与 EmoeDAQ IAP 对照备忘**：`bl_start_iwdg_armor_a()` 已对齐 EmoeDAQ 补齐 `RCC_LSICmd(ENABLE)` 与 `LSIRDY / PVU / RVU` 带超时等待；升级脏标记维持现有 `BKP_DR2` 方案不改，已知差异记录如下——EmoeDAQ 将 `UPGRADE_DIRTY_NUM` 落盘在 Flash（刷写中途冷拔 USB 掉电仍保留），XLink 存在备份域（无 VBAT 时冷断电会丢失脏标记，依赖装甲 A IWDG + 3-strike 兜底）。

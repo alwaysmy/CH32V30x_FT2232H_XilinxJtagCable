@@ -128,7 +128,13 @@ set(CMAKE_ASM_FLAGS " -march=rv32imacxw -mabi=ilp32 -msmall-data-limit=8 -msave-
 
 add_executable("${TARGET_ARTIFACT}" ${SRC_FILES})
 
-set_target_properties("${TARGET_ARTIFACT}" PROPERTIES LINK_FLAGS " -march=rv32imacxw -mabi=ilp32 -msmall-data-limit=8 -msave-restore -fmax-errors=20 -Os -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -fno-common -Wunused -Wuninitialized -g -T \"${CMAKE_CURRENT_SOURCE_DIR}/Ld/Link.ld\"   -nostartfiles -Xlinker --gc-sections -Wl,-Map,\"CH32V30x_JtagCable.map\" --specs=nano.specs --specs=nosys.specs -o \"CH32V30x_JtagCable.elf\" ")
+if(BOARD_PROFILE STREQUAL "PMODMASTER")
+    set(LINKER_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/Ld/Link_V307_64K.ld")
+else()
+    set(LINKER_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/Ld/Link.ld")
+endif()
+
+set_target_properties("${TARGET_ARTIFACT}" PROPERTIES LINK_FLAGS " -march=rv32imacxw -mabi=ilp32 -msmall-data-limit=8 -msave-restore -fmax-errors=20 -Os -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -fno-common -Wunused -Wuninitialized -g -T \"${LINKER_SCRIPT}\"   -nostartfiles -Xlinker --gc-sections -Wl,-Map,\"CH32V30x_JtagCable.map\" --specs=nano.specs --specs=nosys.specs -o \"CH32V30x_JtagCable.elf\" ")
 
 target_link_libraries(
 "${TARGET_ARTIFACT}" 

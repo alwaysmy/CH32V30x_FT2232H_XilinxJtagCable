@@ -285,6 +285,7 @@ public partial class MainWindow : Window
     {
         if (CmbFtdiDev.SelectedItem is string dev) _config.FtdiDev = dev;
         if (CmbExtraIntf.SelectedItem is string ext) _config.ExtraIntf = ext;
+        _config.LedEnable = ChkLedEnable.IsChecked == true;
         if (CmbLedPort.SelectedItem is string lp) _config.LedPort = lp;
         if (CmbLedPin.SelectedItem is int lpin) _config.LedPin = lpin;
         _config.LedActiveHigh = ChkLedHigh.IsChecked == true;
