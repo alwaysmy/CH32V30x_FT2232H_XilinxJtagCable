@@ -881,11 +881,11 @@ SWD_ALWAYS_INLINE uint8_t swd_spi_fast_read_one(uint8_t req_byte, uint32_t *out_
         to = 2000U; while ((spi->STATR & SPI_I2S_FLAG_BSY) && --to) {}
         gpiob->CFGHR = cfghr_gpio_rx;
 
-        /* 1-cycle Host->Target turnaround + 3-bit ACK (1-nop t_ov margin before INDR) */
-        gpiob->BCR = clk; __asm volatile ("nop"); gpiob->BSHR = clk;
-        gpiob->BCR = clk; __asm volatile ("nop"); uint32_t r0 = gpiob->INDR; gpiob->BSHR = clk;
-        gpiob->BCR = clk; __asm volatile ("nop"); uint32_t r1 = gpiob->INDR; gpiob->BSHR = clk;
-        gpiob->BCR = clk; __asm volatile ("nop"); uint32_t r2 = gpiob->INDR; gpiob->BSHR = clk;
+        /* 1-cycle Host->Target turnaround + 3-bit ACK (3-nop t_ov + RC margin before INDR) */
+        gpiob->BCR = clk; __asm volatile ("nop\n\tnop\n\tnop"); gpiob->BSHR = clk;
+        gpiob->BCR = clk; __asm volatile ("nop\n\tnop\n\tnop"); uint32_t r0 = gpiob->INDR; gpiob->BSHR = clk;
+        gpiob->BCR = clk; __asm volatile ("nop\n\tnop\n\tnop"); uint32_t r1 = gpiob->INDR; gpiob->BSHR = clk;
+        gpiob->BCR = clk; __asm volatile ("nop\n\tnop\n\tnop"); uint32_t r2 = gpiob->INDR; gpiob->BSHR = clk;
 
         uint32_t ack = ((r0 >> 14) & 1U) | ((r1 >> 13) & 2U) | ((r2 >> 12) & 4U);
         if (__builtin_expect(ack == SWD_ACK_OK, 1)) {
@@ -893,8 +893,8 @@ SWD_ALWAYS_INLINE uint8_t swd_spi_fast_read_one(uint8_t req_byte, uint32_t *out_
             uint32_t val = swd_spi_rx_u32_fast();
             gpiob->CFGHR = cfghr_gpio_rx;
 
-            gpiob->BCR = clk; __asm volatile ("nop"); uint32_t rp = gpiob->INDR; gpiob->BSHR = clk; /* Parity */
-            gpiob->BCR = clk; __asm volatile ("nop"); gpiob->BSHR = clk;                            /* Target->Host TA */
+            gpiob->BCR = clk; __asm volatile ("nop\n\tnop\n\tnop"); uint32_t rp = gpiob->INDR; gpiob->BSHR = clk; /* Parity */
+            gpiob->BCR = clk; __asm volatile ("nop\n\tnop\n\tnop"); gpiob->BSHR = clk;                            /* Target->Host TA */
 
             if (__builtin_expect((swd_parity32(val) ^ ((rp >> 14) & 1U)) != 0U, 0)) {
                 return 0x08U;
@@ -991,10 +991,10 @@ SWD_HOT_O2 uint8_t dap_phy_swd_read_block(uint8_t request, uint8_t *dst_le, uint
                 to = 2000U; while ((spi->STATR & SPI_I2S_FLAG_BSY) && --to) {}
                 gpiob->CFGHR = cfghr_gpio_rx;
 
-                gpiob->BCR = clk; __asm volatile ("nop"); gpiob->BSHR = clk;
-                gpiob->BCR = clk; __asm volatile ("nop"); uint32_t r0 = gpiob->INDR; gpiob->BSHR = clk;
-                gpiob->BCR = clk; __asm volatile ("nop"); uint32_t r1 = gpiob->INDR; gpiob->BSHR = clk;
-                gpiob->BCR = clk; __asm volatile ("nop"); uint32_t r2 = gpiob->INDR; gpiob->BSHR = clk;
+                gpiob->BCR = clk; __asm volatile ("nop\n\tnop\n\tnop"); gpiob->BSHR = clk;
+                gpiob->BCR = clk; __asm volatile ("nop\n\tnop\n\tnop"); uint32_t r0 = gpiob->INDR; gpiob->BSHR = clk;
+                gpiob->BCR = clk; __asm volatile ("nop\n\tnop\n\tnop"); uint32_t r1 = gpiob->INDR; gpiob->BSHR = clk;
+                gpiob->BCR = clk; __asm volatile ("nop\n\tnop\n\tnop"); uint32_t r2 = gpiob->INDR; gpiob->BSHR = clk;
 
                 uint32_t a = ((r0 >> 14) & 1U) | ((r1 >> 13) & 2U) | ((r2 >> 12) & 4U);
                 if (__builtin_expect(a == SWD_ACK_OK, 1)) {
@@ -1002,8 +1002,8 @@ SWD_HOT_O2 uint8_t dap_phy_swd_read_block(uint8_t request, uint8_t *dst_le, uint
                     prev_val = swd_spi_rx_u32_fast();
                     gpiob->CFGHR = cfghr_gpio_rx;
 
-                    gpiob->BCR = clk; __asm volatile ("nop"); prev_rp = gpiob->INDR; gpiob->BSHR = clk;
-                    gpiob->BCR = clk; __asm volatile ("nop"); gpiob->BSHR = clk;
+                    gpiob->BCR = clk; __asm volatile ("nop\n\tnop\n\tnop"); prev_rp = gpiob->INDR; gpiob->BSHR = clk;
+                    gpiob->BCR = clk; __asm volatile ("nop\n\tnop\n\tnop"); gpiob->BSHR = clk;
                     has_prev = 1U;
                     ack = SWD_ACK_OK;
                     break;
@@ -1120,19 +1120,19 @@ SWD_HOT_O2 uint8_t dap_phy_swd_write_block(uint8_t request, const uint8_t *src_l
                 to = 2000U; while ((spi->STATR & SPI_I2S_FLAG_BSY) && --to) {}
                 gpiob->CFGHR = cfghr_gpio_rx;
 
-                gpiob->BCR = clk; __asm volatile ("nop"); gpiob->BSHR = clk;
-                gpiob->BCR = clk; __asm volatile ("nop"); uint32_t r0 = gpiob->INDR; gpiob->BSHR = clk;
-                gpiob->BCR = clk; __asm volatile ("nop"); uint32_t r1 = gpiob->INDR; gpiob->BSHR = clk;
-                gpiob->BCR = clk; __asm volatile ("nop"); uint32_t r2 = gpiob->INDR; gpiob->BSHR = clk;
+                gpiob->BCR = clk; __asm volatile ("nop\n\tnop\n\tnop"); gpiob->BSHR = clk;
+                gpiob->BCR = clk; __asm volatile ("nop\n\tnop\n\tnop"); uint32_t r0 = gpiob->INDR; gpiob->BSHR = clk;
+                gpiob->BCR = clk; __asm volatile ("nop\n\tnop\n\tnop"); uint32_t r1 = gpiob->INDR; gpiob->BSHR = clk;
+                gpiob->BCR = clk; __asm volatile ("nop\n\tnop\n\tnop"); uint32_t r2 = gpiob->INDR; gpiob->BSHR = clk;
 
                 uint32_t a = ((r0 >> 14) & 1U) | ((r1 >> 13) & 2U) | ((r2 >> 12) & 4U);
                 if (__builtin_expect(a == SWD_ACK_OK, 1)) {
-                    gpiob->BCR = clk; __asm volatile ("nop"); gpiob->BSHR = clk;
+                    gpiob->BCR = clk; __asm volatile ("nop\n\tnop\n\tnop"); gpiob->BSHR = clk;
                     gpiob->CFGHR = cfghr_spi_tx;
                     swd_spi_tx_u32_fast(val);
                     gpiob->CFGHR = cfghr_gpio_tx;
                     gpiob->BSHR = par_bshr;
-                    __asm volatile ("nop");
+                    __asm volatile ("nop\n\tnop\n\tnop");
                     gpiob->BSHR = clk;
                     ack = SWD_ACK_OK;
                     break;

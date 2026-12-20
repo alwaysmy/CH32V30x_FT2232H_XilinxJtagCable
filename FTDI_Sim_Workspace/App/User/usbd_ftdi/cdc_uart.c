@@ -10,7 +10,8 @@
  * FT2232H Channel B (UART):
  *   - PMODMASTER (默认): USART2 PA2(TX)/PA3(RX), DMA1_Channel7(TX)/DMA1_Channel6(RX)
  *   - BOARD_A7_CH32V305: UART7  PC2(TX)/PC3(RX), DMA2_Channel8(TX)/DMA2_Channel9(RX)
- * 无中断竞争设计：USB ISR 仅置标志，主循环 cdc_uart_poll() 统一推进 TX/RX 环形缓冲与乒乓 IN 提交。
+ * 4 槽 USB IN 环形队列 + ISR 连续续发设计：主循环 cdc_uart_poll() 负责 TX/RX DMA 与装包，
+ * cdc_bulk_in_cb() 在 USBHS ISR 中直接续发已就绪槽位，临界区使用可嵌套 IRQ 保存/恢复。
  */
 #if defined(BOARD_A7_CH32V305)
 #define XLINK_UART             UART7
@@ -41,7 +42,8 @@
 #endif
 
 static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t uart_usb_out_buf[USB_PACKET_SIZE];
-static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t uart_usb_in_buf[2][USB_PACKET_SIZE];
+static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t uart_usb_in_buf[UART_IN_RING_CNT][USB_PACKET_SIZE];
+static uint16_t uin_pkt_len[UART_IN_RING_CNT];
 static uint8_t uart_tx_ring[UART_TX_RING_SIZE];
 static uint8_t uart_rx_dma_buf[UART_RX_DMA_SIZE];
 
@@ -60,11 +62,13 @@ static uint16_t utx_wp = 0;
 static uint16_t utx_next_rp = 0;
 static uint8_t  utx_dma_busy = 0;
 
-/* UART RX -> USB IN 乒乓状态 */
+/* UART RX -> USB IN 多槽环形队列状态 (ISR 连续续发, 避免三口并发时等待主循环轮询) */
 static uint16_t urx_rp = 0;
-static uint8_t  uin_fill_idx = 0;
+static volatile uint8_t uin_rp = 0;
+static volatile uint8_t uin_wp = 0;
 static uint16_t uin_fill_len = 2;
 static volatile uint8_t uin_busy = 0;
+static volatile uint32_t uart_reset_gen = 0;
 
 /* 当前串口配置缓存 */
 static uint32_t cur_baudrate = 115200;
@@ -88,6 +92,10 @@ static void usart2_apply_config(void)
 	RCC_ClocksTypeDef clocks;
 	RCC_GetClocksFreq(&clocks);
 
+	if (XLINK_UART->CTLR1 & USART_CTLR1_UE) {
+		uint32_t to = 50000U;
+		while (((XLINK_UART->STATR & USART_FLAG_TC) == 0U) && --to) {}
+	}
 	XLINK_UART->CTLR1 &= (uint16_t)(~USART_CTLR1_UE);
 
 	uint32_t baud = cur_baudrate;
@@ -159,34 +167,55 @@ static void usart2_hw_init(void)
 
 static uint8_t uart_line_err = 0; /* 锁存 FTDI Line Status 错误位: OE(0x02)/PE(0x04)/FE(0x08) */
 
-static void uart_in_submit(uint8_t busid)
+static void uart_in_kick_locked(uint8_t busid)
+{
+	if (!uin_busy && (uin_rp != uin_wp)) {
+		uin_busy = 1;
+		if (usbd_ep_start_write(busid, g_uart_in_ep, uart_usb_in_buf[uin_rp], uin_pkt_len[uin_rp]) < 0) {
+			uin_busy = 0;
+		}
+	}
+}
+
+static uint8_t uart_in_commit_locked(uint8_t busid, uint8_t allow_empty)
+{
+	if (!allow_empty && uin_fill_len <= 2U) {
+		uart_in_kick_locked(busid);
+		return 0;
+	}
+	/* 定时器触发空包时，若队列已有包在发/待发则无需额外插入空状态包 */
+	if (allow_empty && uin_fill_len <= 2U && (uin_busy || (uin_rp != uin_wp))) {
+		uart_in_kick_locked(busid);
+		return 0;
+	}
+
+	uint8_t next_wp = (uint8_t)((uin_wp + 1U) & (UART_IN_RING_CNT - 1U));
+	if (next_wp == uin_rp) {
+		/* IN 环形队列已满，先尝试踢一次硬件发送 */
+		uart_in_kick_locked(busid);
+		return 0;
+	}
+
+	uint8_t idx = uin_wp;
+	uin_pkt_len[idx] = uin_fill_len;
+	if (uart_line_err) {
+		uart_usb_in_buf[idx][1] |= uart_line_err;
+		uart_line_err = 0;
+	}
+	uin_wp = next_wp;
+	*(uint16_t *)&uart_usb_in_buf[uin_wp][0] = STATUS_WORD;
+	uin_fill_len = 2;
+
+	uart_in_kick_locked(busid);
+	return 1;
+}
+
+static uint8_t uart_in_commit(uint8_t busid, uint8_t allow_empty)
 {
 	NVIC_DisableIRQ(USBHS_IRQn);
-	if (uin_busy) {
-		NVIC_EnableIRQ(USBHS_IRQn);
-		return;
-	}
-	uint8_t tx_idx = uin_fill_idx;
-	uint16_t tx_len = uin_fill_len;
-	uint8_t saved_status1 = uart_usb_in_buf[tx_idx][1];
-	if (uart_line_err) {
-		uart_usb_in_buf[tx_idx][1] |= uart_line_err;
-	}
-
-	uin_busy = 1;
-	int ret = usbd_ep_start_write(busid, g_uart_in_ep, uart_usb_in_buf[tx_idx], tx_len);
-	if (ret < 0) {
-		uin_busy = 0;
-		uart_usb_in_buf[tx_idx][1] = saved_status1;
-		NVIC_EnableIRQ(USBHS_IRQn);
-		return;
-	}
-
-	uart_line_err = 0;
-	uin_fill_idx ^= 1;
-	*(uint16_t *)&uart_usb_in_buf[uin_fill_idx][0] = STATUS_WORD;
-	uin_fill_len = 2;
+	uint8_t ret = uart_in_commit_locked(busid, allow_empty);
 	NVIC_EnableIRQ(USBHS_IRQn);
+	return ret;
 }
 
 static void cdc_bulk_out_cb(uint8_t busid, uint8_t ep, uint32_t nbytes)
@@ -203,11 +232,38 @@ static void cdc_bulk_out_cb(uint8_t busid, uint8_t ep, uint32_t nbytes)
 
 static void cdc_bulk_in_cb(uint8_t busid, uint8_t ep, uint32_t nbytes)
 {
-	(void)busid;
 	(void)ep;
 	(void)nbytes;
-	uin_busy = 0;
 	ftdevs[1].timeout = time_ms + ftdevs[1].latency_timer;
+	if (uin_rp != uin_wp) {
+		uin_rp = (uint8_t)((uin_rp + 1U) & (UART_IN_RING_CNT - 1U));
+	}
+	if (uin_rp != uin_wp) {
+		if (usbd_ep_start_write(busid, g_uart_in_ep, uart_usb_in_buf[uin_rp], uin_pkt_len[uin_rp]) < 0) {
+			uin_busy = 0;
+		}
+	} else {
+		uin_busy = 0;
+	}
+}
+
+static void cdc_uart_notify_handler(uint8_t busid, uint8_t event, void *arg)
+{
+	if (event == USBD_EVENT_CLR_HALT) {
+		uint8_t ep = (uint8_t)(uintptr_t)arg;
+		if (ep == g_uart_in_ep) {
+			/* usbd_ep_clear_stall() 已将 TX 端点硬件置回 NAK|DATA0，同步清除 uin_busy 并续发队列 */
+			uin_busy = 0;
+			uart_in_kick_locked(busid);
+		} else if (ep == g_uart_out_ep) {
+			/* usbd_ep_clear_stall() 已将 RX 端点恢复为 ACK|DATA0，丢弃未消费旧包并递增 gen 避免覆盖 */
+			uart_reset_gen++;
+			uart_out_ready = 0;
+			uart_out_len = 0;
+			uart_out_armed = 0;
+			cdc_uart_out_start(busid);
+		}
+	}
 }
 
 void cdc_uart_init(uint8_t busid, uint8_t intf_num, uint8_t out_ep, uint8_t in_ep)
@@ -218,7 +274,7 @@ void cdc_uart_init(uint8_t busid, uint8_t intf_num, uint8_t out_ep, uint8_t in_e
 	g_uart_intf.class_interface_handler = NULL;
 	g_uart_intf.class_endpoint_handler  = NULL;
 	g_uart_intf.vendor_handler          = usbd_ftdi_vendor_handler;
-	g_uart_intf.notify_handler          = ftdi_notify_handler;
+	g_uart_intf.notify_handler          = cdc_uart_notify_handler;
 	g_uart_intf.intf_num                = intf_num;
 
 	g_uart_ep_out.ep_addr = out_ep;
@@ -232,9 +288,12 @@ void cdc_uart_init(uint8_t busid, uint8_t intf_num, uint8_t out_ep, uint8_t in_e
 
 	usart2_hw_init();
 
-	*(uint16_t *)&uart_usb_in_buf[0][0] = STATUS_WORD;
-	*(uint16_t *)&uart_usb_in_buf[1][0] = STATUS_WORD;
-	uin_fill_idx = 0;
+	for (uint8_t i = 0; i < UART_IN_RING_CNT; i++) {
+		*(uint16_t *)&uart_usb_in_buf[i][0] = STATUS_WORD;
+		uin_pkt_len[i] = 2;
+	}
+	uin_rp = 0;
+	uin_wp = 0;
 	uin_fill_len = 2;
 	uin_busy = 0;
 	uart_out_ready = 0;
@@ -244,14 +303,26 @@ void cdc_uart_init(uint8_t busid, uint8_t intf_num, uint8_t out_ep, uint8_t in_e
 void cdc_uart_reset(uint8_t busid)
 {
 	(void)busid;
+	/* 仅由 USBHS ISR (USBD_EVENT_RESET / USBD_EVENT_CONFIGURED) 调用，无需关开 NVIC */
+	uart_reset_gen++;
+	XLINK_UART_TX_DMA_CH->CFGR = 0;
+	XLINK_UART_TX_DMA_CLR();
+	utx_dma_busy = 0;
+	utx_rp = 0;
+	utx_wp = 0;
+	utx_next_rp = 0;
 	uart_out_ready = 0;
 	uart_out_len = 0;
 	uart_out_armed = 0;
-	uin_fill_idx = 0;
-	*(uint16_t *)&uart_usb_in_buf[0][0] = STATUS_WORD;
-	*(uint16_t *)&uart_usb_in_buf[1][0] = STATUS_WORD;
+	uin_rp = 0;
+	uin_wp = 0;
+	for (uint8_t i = 0; i < UART_IN_RING_CNT; i++) {
+		*(uint16_t *)&uart_usb_in_buf[i][0] = STATUS_WORD;
+		uin_pkt_len[i] = 2;
+	}
 	uin_fill_len = 2;
 	uin_busy = 0;
+	uart_line_err = 0;
 
 	/* 丢弃未读 RX 残留 */
 	urx_rp = (uint16_t)((UART_RX_DMA_SIZE - XLINK_UART_RX_DMA_CH->CNTR) & (UART_RX_DMA_SIZE - 1));
@@ -272,19 +343,27 @@ void cdc_uart_configured(uint8_t busid)
 {
 	cdc_uart_reset(busid);
 	cdc_uart_out_start(busid);
-	uart_in_submit(busid);
+	uart_in_commit_locked(busid, 1);
 }
 
 void cdc_uart_purge(uint8_t purge_rx, uint8_t purge_tx)
 {
+	NVIC_DisableIRQ(USBHS_IRQn);
 	if (purge_rx) {
+		uart_reset_gen++;
 		urx_rp = (uint16_t)((UART_RX_DMA_SIZE - XLINK_UART_RX_DMA_CH->CNTR) & (UART_RX_DMA_SIZE - 1));
-		*(uint16_t *)&uart_usb_in_buf[uin_fill_idx][0] = STATUS_WORD;
+		if (uin_busy) {
+			/* 保留当前正在 USB DMA 发送中的 uin_rp，丢弃其后排队的旧包 */
+			uin_wp = (uint8_t)((uin_rp + 1U) & (UART_IN_RING_CNT - 1U));
+		} else {
+			uin_wp = uin_rp;
+		}
+		*(uint16_t *)&uart_usb_in_buf[uin_wp][0] = STATUS_WORD;
 		uin_fill_len = 2;
 		uart_line_err = 0;
 	}
 	if (purge_tx) {
-		uint8_t was_ready = uart_out_ready;
+		uart_reset_gen++;
 		XLINK_UART_TX_DMA_CH->CFGR = 0;
 		XLINK_UART_TX_DMA_CLR();
 		utx_dma_busy = 0;
@@ -293,10 +372,9 @@ void cdc_uart_purge(uint8_t purge_rx, uint8_t purge_tx)
 		utx_next_rp = 0;
 		uart_out_ready = 0;
 		uart_out_len = 0;
-		if (was_ready) {
-			cdc_uart_out_start(0);
-		}
+		cdc_uart_out_start(0);
 	}
+	NVIC_EnableIRQ(USBHS_IRQn);
 }
 
 void cdc_uart_set_baudrate(uint32_t baudrate)
@@ -316,12 +394,19 @@ void cdc_uart_set_data(uint8_t databits, uint8_t parity, uint8_t stopbits)
 
 void cdc_uart_timer_fire(uint8_t busid)
 {
-	uart_in_submit(busid);
+	uart_in_commit(busid, 1);
 }
 
 void cdc_uart_poll(uint8_t busid)
 {
+	uint32_t gen = uart_reset_gen;
+
 	/* 1. 检查 TX DMA 完成且 TXE=1（确认末字节已移入移位寄存器，避免新 DMA 覆写 DATAR） */
+	NVIC_DisableIRQ(USBHS_IRQn);
+	if (uart_reset_gen != gen) {
+		NVIC_EnableIRQ(USBHS_IRQn);
+		return;
+	}
 	if (utx_dma_busy) {
 		if (XLINK_UART_TX_DMA_DONE() && (XLINK_UART->STATR & USART_FLAG_TXE)) {
 			XLINK_UART_TX_DMA_CH->CFGR = 0;
@@ -330,21 +415,28 @@ void cdc_uart_poll(uint8_t busid)
 			utx_dma_busy = 0;
 		}
 	}
+	NVIC_EnableIRQ(USBHS_IRQn);
 
 	/* 2. 将 USB OUT 包搬入 UART TX 环形缓冲（空间不足时保持 USB NAK 反压，不丢字节） */
 	if (uart_out_ready) {
-		uint16_t used = (uint16_t)((utx_wp - utx_rp) & (UART_TX_RING_SIZE - 1));
+		uint16_t rp = utx_rp;
+		uint16_t wp = utx_wp;
+		uint16_t used = (uint16_t)((wp - rp) & (UART_TX_RING_SIZE - 1));
 		uint16_t free_space = (uint16_t)((UART_TX_RING_SIZE - 1) - used);
 		uint32_t len = uart_out_len;
 		if (free_space >= len) {
-			uint16_t first = (uint16_t)(UART_TX_RING_SIZE - utx_wp);
+			uint16_t first = (uint16_t)(UART_TX_RING_SIZE - wp);
 			if (first > len) first = (uint16_t)len;
-			memcpy(&uart_tx_ring[utx_wp], uart_usb_out_buf, first);
+			memcpy(&uart_tx_ring[wp], uart_usb_out_buf, first);
 			if (len > first) {
 				memcpy(&uart_tx_ring[0], uart_usb_out_buf + first, len - first);
 			}
-			utx_wp = (uint16_t)((utx_wp + len) & (UART_TX_RING_SIZE - 1));
 			NVIC_DisableIRQ(USBHS_IRQn);
+			if (uart_reset_gen != gen) {
+				NVIC_EnableIRQ(USBHS_IRQn);
+				return;
+			}
+			utx_wp = (uint16_t)((wp + len) & (UART_TX_RING_SIZE - 1));
 			uart_out_ready = 0;
 			uart_out_len = 0;
 			cdc_uart_out_start(busid);
@@ -352,11 +444,18 @@ void cdc_uart_poll(uint8_t busid)
 		}
 	} else if (!uart_out_armed) {
 		NVIC_DisableIRQ(USBHS_IRQn);
-		cdc_uart_out_start(busid);
+		if (uart_reset_gen == gen) {
+			cdc_uart_out_start(busid);
+		}
 		NVIC_EnableIRQ(USBHS_IRQn);
 	}
 
-	/* 3. 启动下一段 UART TX DMA */
+	/* 3. 启动下一段 UART TX DMA（临界区保护，防止 Bus Reset ISR 抢占后误启旧数据 DMA） */
+	NVIC_DisableIRQ(USBHS_IRQn);
+	if (uart_reset_gen != gen) {
+		NVIC_EnableIRQ(USBHS_IRQn);
+		return;
+	}
 	if (!utx_dma_busy && (utx_rp != utx_wp)) {
 		uint16_t contig = (utx_wp > utx_rp) ? (utx_wp - utx_rp) : (UART_TX_RING_SIZE - utx_rp);
 		if (contig > 512U) contig = 512U;
@@ -373,6 +472,7 @@ void cdc_uart_poll(uint8_t busid)
 		                              DMA_Priority_Medium | 0x0001U;
 		utx_dma_busy = 1;
 	}
+	NVIC_EnableIRQ(USBHS_IRQn);
 
 	/* 4. 采样 UART 硬件错误标志 (ORE/FE/PE/NE) 并映射到 FTDI Line Status 字节 */
 	uint16_t st = XLINK_UART->STATR;
@@ -382,18 +482,28 @@ void cdc_uart_poll(uint8_t busid)
 		if (st & USART_FLAG_FE)  uart_line_err |= 0x08U; /* FTDI FE */
 	}
 
-	/* 5. 轮询 UART RX 循环 DMA，将新数据装入乒乓 USB IN 缓冲 */
+	/* 5. 轮询 UART RX 循环 DMA，将新数据批量装入多槽 USB IN 环形队列（ISR 连续续发） */
 	uint16_t mps = g_usb_mps;
 	uint16_t dma_wp = (uint16_t)((UART_RX_DMA_SIZE - XLINK_UART_RX_DMA_CH->CNTR) & (UART_RX_DMA_SIZE - 1));
 	while (urx_rp != dma_wp) {
-		uint16_t avail = (dma_wp > urx_rp) ? (dma_wp - urx_rp) : (UART_RX_DMA_SIZE - urx_rp);
-		uint16_t space = (uint16_t)(mps - uin_fill_len);
+		uint16_t rx_off = urx_rp;
+		uint16_t fill_off = uin_fill_len;
+		uint8_t slot = uin_wp;
+		if (uart_reset_gen != gen) {
+			return;
+		}
+		uint16_t avail = (dma_wp > rx_off) ? (dma_wp - rx_off) : (UART_RX_DMA_SIZE - rx_off);
+		uint16_t space = (uint16_t)(mps - fill_off);
 		if (space == 0) {
-			if (!uin_busy) {
-				uart_in_submit(busid);
-				space = (uint16_t)(mps - uin_fill_len);
+			if (uart_in_commit(busid, 0)) {
+				fill_off = uin_fill_len;
+				slot = uin_wp;
+				if (uart_reset_gen != gen) {
+					return;
+				}
+				space = (uint16_t)(mps - fill_off);
 			} else {
-				uint16_t rx_used = (uint16_t)((dma_wp - urx_rp) & (UART_RX_DMA_SIZE - 1));
+				uint16_t rx_used = (uint16_t)((dma_wp - rx_off) & (UART_RX_DMA_SIZE - 1));
 				if (rx_used >= (UART_RX_DMA_SIZE - 16U)) {
 					uart_line_err |= 0x02U; /* 环形缓冲高水位反压溢出告警 (FTDI OE) */
 				}
@@ -401,17 +511,31 @@ void cdc_uart_poll(uint8_t busid)
 			}
 		}
 		uint16_t take = (avail < space) ? avail : space;
-		memcpy(&uart_usb_in_buf[uin_fill_idx][uin_fill_len], &uart_rx_dma_buf[urx_rp], take);
-		uin_fill_len = (uint16_t)(uin_fill_len + take);
-		urx_rp = (uint16_t)((urx_rp + take) & (UART_RX_DMA_SIZE - 1));
+		memcpy(&uart_usb_in_buf[slot][fill_off], &uart_rx_dma_buf[rx_off], take);
 
-		if (uin_fill_len >= mps && !uin_busy) {
-			uart_in_submit(busid);
+		NVIC_DisableIRQ(USBHS_IRQn);
+		if (uart_reset_gen != gen) {
+			NVIC_EnableIRQ(USBHS_IRQn);
+			return;
+		}
+		uin_fill_len = (uint16_t)(fill_off + take);
+		urx_rp = (uint16_t)((rx_off + take) & (UART_RX_DMA_SIZE - 1));
+		NVIC_EnableIRQ(USBHS_IRQn);
+
+		if (uin_fill_len >= mps) {
+			uart_in_commit(busid, 0);
 		}
 	}
 
-	if (uin_fill_len >= mps && !uin_busy) {
-		uart_in_submit(busid);
+	if (uart_reset_gen != gen) {
+		return;
+	}
+	if (uin_fill_len >= mps) {
+		uart_in_commit(busid, 0);
+	} else if (uin_rp != uin_wp) {
+		NVIC_DisableIRQ(USBHS_IRQn);
+		uart_in_kick_locked(busid);
+		NVIC_EnableIRQ(USBHS_IRQn);
 	}
 }
 

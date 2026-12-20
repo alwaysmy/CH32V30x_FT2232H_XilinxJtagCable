@@ -346,3 +346,49 @@
 | `MI_00` JTAG MPSSE | D2XX `1549C1A`，30 MHz 标称 128 B 外部移位 | `522,590` ops / `66,891,520 B` | `217.4 KiB/s` | `err = 0` | **PASS** |
 | `MI_01` UART | `COM14` **6 Mbps**，4 KB 随机流全双工硬件环回 | `142,741,504 B`（`142.74 MB`，`34,849` 块，`tx == rx`） | **`4.75 Mbps`** | `mismatch = 0`, `timeout = 0` | **PASS** |
 | `MI_02` CMSIS-DAP v2 | `XL1549C1W`，**36 MHz** pyOCD 512 B 变盐写+读校验 | `175,785` ops / `180,003,840 B`（`180.00 MB`） | **`585.0 KiB/s`** | `err = 0` | **PASS** |
+
+#### 5. 控制变量对照：RP2040（SWD v2 Multi-Drop）高频扫频与真实 Zynq-7020 JTAG 三路并发（2026-12-20）
+更换目标单片机为 **RP2040**（`DPIDR = 0x0BC12477`，SWD v2 multi-drop + Dormant-to-SWD），在相同 330 Ω 串阻与短杜邦线条件下验证兼容性、高频上限与真实 FPGA JTAG 三路并发：
+- **RP2040 全挡位 64 KiB SRAM 写+读回校验（pyOCD 0.44.1）**：
+
+| 主频 / 分频 | SWCLK | 64 KiB 读速率 | 64 KiB 写速率 | 结果与对比结论 |
+|---|---|---|---|---|
+| 144 MHz `/256` | `1.0 MHz` 请求（实测 `562.5 kHz`） | `44.2 KiB/s` | `46.3 KiB/s` | PASS（含 8/16/32-bit 校验） |
+| 144 MHz `/32` | `4.5 MHz` | `233.3 KiB/s` | `269.4 KiB/s` | PASS |
+| 144 MHz `/16` | `9.0 MHz` | `338.3 KiB/s` | `437.4 KiB/s` | PASS |
+| 144 MHz `/8` | `18.0 MHz` | — | — | 首次跨频扫频出现 1 次 `ProbeError` 超时，随后连续 5 轮 64 KiB + 6 轮 4 KiB 复测 100% PASS |
+| 168 MHz `/8` | `21.0 MHz` | `522.7 KiB/s` | `795.7 KiB/s` | PASS |
+| 192 MHz `/8` | `24.0 MHz` | `590.4 KiB/s` | `901.2 KiB/s` | PASS |
+| 216 MHz `/8` | `27.0 MHz` | `550.0 KiB/s` | `1,022.1 KiB/s` | PASS |
+| **144 MHz `/4`** | **`36.0 MHz`** | **`656.9 KiB/s`** | **`1,049.5 KiB/s`** | **PASS（标频生产挡位）** |
+| **168 MHz `/4`** | **`42.0 MHz`** | **`731.2 KiB/s`** | **`1,225.9 KiB/s`** | **PASS** |
+| **192 MHz `/4`** | **`48.0 MHz`** | **`799.4 KiB/s`** | **`1,393.1 KiB/s`** | **PASS（此前 Cortex-M4 在 48 MHz 失步，证实旧芯片接收上限更低）** |
+| 216 MHz `/4` | `54.0 MHz` | — | — | FAIL（`No ACK`，当前 RP2040 + 330 Ω + 杜邦线链路极限） |
+
+- **真实 Zynq-7020 JTAG + 6 Mbps UART + RP2040 36 MHz SWD 三路真实业务并发（30.15 s，标频 144 MHz 固件）**：
+  - `MI_00` JTAG（`1549C1A`，30 MHz 持续实读 Zynq-7020 双 TAP IDCODE `0x23727093` + `0x4BA00477`）：**`57,386` 次 100% 匹配，`err = 0`**。
+  - `MI_01` UART（`COM14` 6 Mbps 4 KB 随机流全双工硬件环回）：**`14.12 MB`（`4.68 Mbps`），`tx == rx`，`err = 0`**。
+  - `MI_02` SWD（`XL1549C1W` 36 MHz pyOCD 连接 RP2040 512 B 变盐 SRAM 写+读校验）：**`18,252` 次（`605.4 KiB/s`），`err = 0`**。
+
+#### 6. `ProbeError` 偶发超时根因定位、UART 6 Mbps 并发队列修复与真实业务三路满载压测（2026-12-20）
+针对 18 MHz 首次跨频扫频偶发 `ProbeError('Timeout reading from probe XL1549C1W')` 及真三路高载下 UART 6 Mbps 吞吐回落/错位问题，完成以下定位、修复与全套实机回归：
+
+- **根因 1（`usb_dc_usbhs.c` IN Data Toggle 跨时钟域竞争 — `ProbeError` 真因）**：
+  - 经主机端与 MCU 同步抓取冻结现场（`0x20d7` / `0x22999` / `0x38129`），确认主机发送 `N` 包 OUT 仅收到 `N-1` 包 IN，但 MCU 侧 `s_tx_tail` 已推进越过第 `N` 包（主机已对第 `N` 包回复 USB `ACK` 却静默丢弃载荷，且全部 3 次冻结均发生在奇数包 `DATA1`，与包长无关），符合 USB 2.0 §8.6.2 **IN Data Toggle Mismatch** 特征。
+  - 根因有二：① `usbd_ep_open()` / `usbd_ep_clear_stall()` / USB Reset 仍为 TX 端点开启了 `USBHS_EP_T_AUTOTOG`，与软件 `epx_tx_data_toggle[]` 冲突；② `USBD_IRQHandler()` 在 `PID_IN` 完成后将 `UEPn_TX_CTRL` 置回 `NAK | TOG_0`，随后 `usbd_ep_start_write()` 单次写入 `ACK | TOG_1`，在 AHB（144 MHz）→ UTMI（60 MHz）跨时钟域出现 `RES=ACK` 早于 `TOG=DATA1` 锁存的竞争，导致硬件误发 `DATA0`。
+  - **修复**：移除 TX 端点 `USBHS_EP_T_AUTOTOG`，并在 `usbd_ep_start_write()` 与 `USBD_IRQHandler()` 多包续发中改为两步写入（先写 `NAK | TOG` + `4×nop` 等 UTMI 锁存，再写 `ACK | TOG`）；已同步提交至 `CherryUSB_Fork`（`fix/ch32-usbhs-transfer-state`）。
+  - **额外时序余量**：`dap_phy_ch32v30x.c` 高速 SWD ACK/TA/Parity GPIO 采样周期由 `1×nop` 放宽至 `3×nop`，改善 330 Ω 串阻+杜邦线高频采样余量。
+
+- **根因 2（`cdc_uart.c` 双槽无 ISR 续发导致三路并发 UART IN 降速至 2.24 Mbps）**：
+  - 原 `uart_usb_in_buf[2]` 仅在 `cdc_bulk_in_cb()` 清零 `uin_busy` 而不从 ISR 续发下一包，三路满载时每次 `cdc_uart_poll()` 仅能送出 1 包（510 B），导致 UART IN 降至 `2.24 Mbps` 并引起 8 KB RX 循环 DMA 绕回错位。
+  - **修复**：将 `UART_IN_RING_CNT` 扩为 **8 槽**环形队列（`UART_TX_RING_SIZE = 1024`、`UART_RX_DMA_SIZE = 8192`，总 RAM `30,324 B`，与基线持平），在 `cdc_bulk_in_cb()` ISR 中直接连续续发已就绪包；同步新增 `cdc_uart_notify_handler()` 处理 `USBD_EVENT_CLR_HALT` 并在 `cdc_uart_poll()` 全链路加入 `uart_reset_gen` 防复位抢占保护（经 GPT-low 多轮审查确认 GO）。三路并发下 UART 有效线速率恢复至 **`4.66~4.83 Mbps`**（8N1 折算，净载荷 `3.73~3.86 Mbps`）且零错位。
+
+- **修复后全套实机验证结果（标频 `144 MHz` 固件）**：
+
+| 测试项 | 配置与负载 | 时长 / 规模 | 实测指标 | 错误 / 超时 | 结果 |
+|---|---|---|---|---|---|
+| 高频跨频会话开关压测 | `1.0 / 4.5 / 9.0 / 18.0 / 36.0 MHz` × 10 轮（50 次独立 open/close） | `21.6 s` / `50` 轮 | 每轮 BootROM+SRAM 读写校验 | `0`（修复前高频必现 `ProbeError`） | **50/50 PASS** |
+| 纯 SWD 36 MHz 连续压测 | RP2040 36 MHz 连续块传输 | `60.1 s` / `426` 轮 | `102,240` 包 / `~33.3 MiB` | `0` | **PASS** |
+| 纯 SWD 9 MHz 连续压测 | RP2040 9 MHz 连续块传输 | `90.2 s` / `362` 轮 | `86,880` 包 / `28.3 MiB` | `0` | **PASS** |
+| **UART 动态波特率全档位回归** | `9600 / 115200 / 921600 / 1.5M / 2M / 3M / 4.5M / 6M bps` × 5 轮（PA2↔PA3 硬件环回） | `40` 次独立开关口切换 | 全档位 100% 字节一致（`6M` 单发 10 min `5.95 Mbps` 线速率） | `0` | **40/40 PASS** |
+| **真实业务三路满载并发 + 并发后重开串口** | **Vivado 36 MHz Bitstream×3 + VIO + ILA** + **UART 6 Mbps** + **RP2040 18 MHz BootROM(16 KB)+XIP Flash(64 KB)+SRAM(4 KB R/W)**，结束后立即 `9600~6M` 5 档重开 | **`69.49 s`** | JTAG: `3346/3363/3377 ms` (`9.58~9.67 Mbps`), `DONE=1 CRC_ERR=0`, VIO `a5/3c/f0/5a` PASS, ILA `23,494 B` PASS；UART: **`32.41 MB` (`4.66 Mbps` 线速率 / `3.73 Mbps` 净载荷, `7,913` 块)**；SWD: **`30.73 MB` (`431.8 KiB/s`, BootROM×749 / XIP×188 / SRAM×749)**；并发后 5 档重开 `5/5 PASS` | **三路均为 `err = 0`** | **OVERALL PASS** |

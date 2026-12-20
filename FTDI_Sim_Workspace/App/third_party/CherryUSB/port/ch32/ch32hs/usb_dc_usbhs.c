@@ -178,7 +178,7 @@ int usbd_ep_open(uint8_t busid, const struct usb_endpoint_descriptor *ep)
             USB_SET_TX_CTRL(ep_idx, USBHS_EP_T_RES_NAK | USBHS_EP_T_TOG_0);
         } else {
             USBHS_DEVICE->ENDP_TYPE &= ~(1 << (ep_idx));
-            USB_SET_TX_CTRL(ep_idx, USBHS_EP_T_RES_NAK | USBHS_EP_T_TOG_0 | USBHS_EP_T_AUTOTOG);
+            USB_SET_TX_CTRL(ep_idx, USBHS_EP_T_RES_NAK | USBHS_EP_T_TOG_0);
         }
         USBHS_DEVICE->ENDP_CONFIG |= (1 << (ep_idx));
     }
@@ -233,7 +233,7 @@ int usbd_ep_clear_stall(uint8_t busid, const uint8_t ep)
     } else {
         if (ep_idx > 0) {
             epx_tx_data_toggle[ep_idx - 1] = false;
-            USB_SET_TX_CTRL(ep_idx, USBHS_EP_T_AUTOTOG | USBHS_EP_T_RES_NAK | USBHS_EP_T_TOG_0);
+            USB_SET_TX_CTRL(ep_idx, USBHS_EP_T_RES_NAK | USBHS_EP_T_TOG_0);
         } else {
             USBHS_DEVICE->UEP0_TX_CTRL = USBHS_EP_T_RES_NAK | USBHS_EP_T_TOG_0;
         }
@@ -292,13 +292,15 @@ int usbd_ep_start_write(uint8_t busid, const uint8_t ep, const uint8_t *data, ui
         }
         tmp = USB_GET_TX_CTRL(ep_idx);
         tmp &= ~(USBHS_EP_T_RES_MASK | USBHS_EP_T_TOG_MASK);
-        tmp |= USBHS_EP_T_RES_ACK;
         if (g_ch32_usbhs_udc.in_ep[ep_idx].ep_type == USB_ENDPOINT_TYPE_ISOCHRONOUS) {
             tmp |= USBHS_EP_T_TOG_0;
         } else {
             tmp |= (epx_tx_data_toggle[ep_idx - 1] ? USBHS_EP_T_TOG_1 : USBHS_EP_T_TOG_0);
         }
-        USB_SET_TX_CTRL(ep_idx, tmp);
+        /* Pre-load TOG while still NAK so AHB->UTMI CDC cannot latch ACK with stale TOG_0 */
+        USB_SET_TX_CTRL(ep_idx, tmp | USBHS_EP_T_RES_NAK);
+        __asm volatile ("nop\n\tnop\n\tnop\n\tnop");
+        USB_SET_TX_CTRL(ep_idx, tmp | USBHS_EP_T_RES_ACK);
     }
     return 0;
 }
@@ -358,7 +360,7 @@ void USBD_IRQHandler(uint8_t busid)
 
         for (uint8_t ep_idx = 1; ep_idx < USB_NUM_BIDIR_ENDPOINTS; ep_idx++) {
             USB_SET_TX_LEN(ep_idx, 0);
-            USB_SET_TX_CTRL(ep_idx, USBHS_EP_T_AUTOTOG | USBHS_EP_T_RES_NAK); // autotog does not work
+            USB_SET_TX_CTRL(ep_idx, USBHS_EP_T_RES_NAK | USBHS_EP_T_TOG_0);
             USB_SET_RX_CTRL(ep_idx, USBHS_EP_R_AUTOTOG | USBHS_EP_R_RES_NAK);
             epx_tx_data_toggle[ep_idx - 1] = false;
         }
@@ -426,7 +428,6 @@ void USBD_IRQHandler(uint8_t busid)
 
                     uint32_t tmp = USB_GET_TX_CTRL(ep_idx);
                     tmp &= ~(USBHS_EP_T_RES_MASK | USBHS_EP_T_TOG_MASK);
-                    tmp |= USBHS_EP_T_RES_ACK;
 
                     if (g_ch32_usbhs_udc.in_ep[ep_idx].ep_type == USB_ENDPOINT_TYPE_ISOCHRONOUS) {
                         tmp |= USBHS_EP_T_TOG_0;
@@ -434,7 +435,9 @@ void USBD_IRQHandler(uint8_t busid)
                         tmp |= (epx_tx_data_toggle[ep_idx - 1] ? USBHS_EP_T_TOG_1 : USBHS_EP_T_TOG_0);
                     }
 
-                    USB_SET_TX_CTRL(ep_idx, tmp);
+                    USB_SET_TX_CTRL(ep_idx, tmp | USBHS_EP_T_RES_NAK);
+                    __asm volatile ("nop\n\tnop\n\tnop\n\tnop");
+                    USB_SET_TX_CTRL(ep_idx, tmp | USBHS_EP_T_RES_ACK);
                 } else {
                     g_ch32_usbhs_udc.in_ep[ep_idx].actual_xfer_len += g_ch32_usbhs_udc.in_ep[ep_idx].xfer_len;
                     g_ch32_usbhs_udc.in_ep[ep_idx].xfer_len = 0;
