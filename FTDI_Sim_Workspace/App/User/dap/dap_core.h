@@ -14,6 +14,7 @@ void     dap_core_init(void);
 void     dap_core_reset(void);
 void     dap_core_set_packet_size(uint16_t packet_size);
 void     dap_core_set_serial(const char *serial_str);
+void     dap_core_set_transfer_abort(void);
 
 /* Process one CMSIS-DAP request packet and write response into `resp`.
  * Returns response length in bytes. */

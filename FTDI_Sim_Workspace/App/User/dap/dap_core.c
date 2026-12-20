@@ -112,6 +112,11 @@ void dap_core_set_serial(const char *serial_str)
     }
 }
 
+void dap_core_set_transfer_abort(void)
+{
+    g_dap.transfer_abort = 1U;
+}
+
 static uint8_t swd_transfer_retry(uint8_t req, uint32_t *data)
 {
     uint32_t retry = g_dap.retry_count;

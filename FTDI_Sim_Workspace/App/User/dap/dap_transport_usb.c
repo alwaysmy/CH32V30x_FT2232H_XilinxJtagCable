@@ -5,6 +5,8 @@
 #include "usbd_core.h"
 #include <string.h>
 
+extern void cdc_uart_poll(uint8_t busid) __attribute__((weak));
+
 #if (DAP_PACKET_COUNT < 1U) || ((DAP_PACKET_COUNT & (DAP_PACKET_COUNT - 1U)) != 0U)
 #error "DAP_PACKET_COUNT must be a power of 2 >= 1"
 #endif
@@ -48,7 +50,9 @@ void dap_transport_init(uint16_t packet_size, const char *serial_str)
 void dap_transport_start_rx(uint8_t busid, uint8_t out_ep)
 {
     s_rx_armed = 1U;
-    usbd_ep_start_read(busid, out_ep, s_rx_buf[s_rx_head & DAP_RING_MASK], s_packet_size);
+    if (usbd_ep_start_read(busid, out_ep, s_rx_buf[s_rx_head & DAP_RING_MASK], s_packet_size) < 0) {
+        s_rx_armed = 0U;
+    }
 }
 
 void dap_transport_reset(void)
@@ -68,19 +72,36 @@ void dap_transport_reset(void)
 void dap_transport_on_rx_isr(uint8_t busid, uint8_t out_ep, uint32_t len)
 {
     if (len == 0U) {
-        usbd_ep_start_read(busid, out_ep, s_rx_buf[s_rx_head & DAP_RING_MASK], s_packet_size);
+        s_rx_armed = 1U;
+        if (usbd_ep_start_read(busid, out_ep, s_rx_buf[s_rx_head & DAP_RING_MASK], s_packet_size) < 0) {
+            s_rx_armed = 0U;
+        }
         return;
     }
     if (len > s_packet_size) {
         len = s_packet_size;
     }
 
-    s_rx_len[s_rx_head & DAP_RING_MASK] = (uint16_t)len;
+    uint32_t slot = s_rx_head & DAP_RING_MASK;
+    /* CMSIS-DAP v2: ID_DAP_TransferAbort (0x07) has no response and must preempt
+     * any in-progress DAP_Transfer / DAP_TransferBlock immediately from ISR context. */
+    if (s_rx_buf[slot][0] == 0x07U) {
+        dap_core_set_transfer_abort();
+        s_rx_armed = 1U;
+        if (usbd_ep_start_read(busid, out_ep, s_rx_buf[slot], s_packet_size) < 0) {
+            s_rx_armed = 0U;
+        }
+        return;
+    }
+
+    s_rx_len[slot] = (uint16_t)len;
     s_rx_head++;
 
     if ((s_rx_head - s_rx_tail) < DAP_PACKET_COUNT) {
         s_rx_armed = 1U;
-        usbd_ep_start_read(busid, out_ep, s_rx_buf[s_rx_head & DAP_RING_MASK], s_packet_size);
+        if (usbd_ep_start_read(busid, out_ep, s_rx_buf[s_rx_head & DAP_RING_MASK], s_packet_size) < 0) {
+            s_rx_armed = 0U;
+        }
     } else {
         s_rx_armed = 0U;
     }
@@ -101,6 +122,27 @@ void dap_transport_on_tx_done_isr(uint8_t busid, uint8_t in_ep)
     }
 }
 
+static void dap_try_kick_tx_locked(uint8_t busid, uint8_t in_ep)
+{
+    if (!s_tx_busy && (s_tx_tail != s_tx_head)) {
+        s_tx_busy = 1U;
+        uint32_t send_slot = s_tx_tail & DAP_RING_MASK;
+        if (usbd_ep_start_write(busid, in_ep, s_tx_buf[send_slot], s_tx_len[send_slot]) < 0) {
+            s_tx_busy = 0U;
+        }
+    }
+}
+
+static void dap_try_arm_rx_locked(uint8_t busid, uint8_t out_ep)
+{
+    if (!s_rx_armed && ((s_rx_head - s_rx_tail) < DAP_PACKET_COUNT)) {
+        s_rx_armed = 1U;
+        if (usbd_ep_start_read(busid, out_ep, s_rx_buf[s_rx_head & DAP_RING_MASK], s_packet_size) < 0) {
+            s_rx_armed = 0U;
+        }
+    }
+}
+
 void dap_transport_poll(uint8_t busid, uint8_t in_ep, uint8_t out_ep)
 {
     if (s_reset_pending) {
@@ -111,9 +153,15 @@ void dap_transport_poll(uint8_t busid, uint8_t in_ep, uint8_t out_ep)
         return;
     }
 
-    /* Execute up to 4 queued packets per poll iteration to maximize USB HS pipeline
-     * throughput while still yielding regularly to JTAG/UART in the main loop. */
-    uint32_t budget = 4U;
+    /* Self-heal any previously deferred RX arm or queued TX kick independently of new RX. */
+    NVIC_DisableIRQ(USBHS_IRQn);
+    dap_try_kick_tx_locked(busid, in_ep);
+    dap_try_arm_rx_locked(busid, out_ep);
+    NVIC_EnableIRQ(USBHS_IRQn);
+
+    /* Execute up to 2 queued packets per poll iteration and service UART between packets
+     * so 3-interface full-load concurrency (JTAG + 6 Mbps UART + 36 MHz SWD) stays bounded. */
+    uint32_t budget = 2U;
     while (budget-- && (s_rx_head != s_rx_tail) && ((s_tx_head - s_tx_tail) < DAP_PACKET_COUNT)) {
         uint32_t gen      = s_session_gen;
         uint32_t rx_slot  = s_rx_tail & DAP_RING_MASK;
@@ -128,22 +176,17 @@ void dap_transport_poll(uint8_t busid, uint8_t in_ep, uint8_t out_ep)
             break;
         }
         s_rx_tail++;
-        if (!s_rx_armed && ((s_rx_head - s_rx_tail) < DAP_PACKET_COUNT)) {
-            s_rx_armed = 1U;
-            usbd_ep_start_read(busid, out_ep, s_rx_buf[s_rx_head & DAP_RING_MASK], s_packet_size);
-        }
+        dap_try_arm_rx_locked(busid, out_ep);
         if (resp_len > 0U) {
             s_tx_len[tx_slot] = (uint16_t)resp_len;
             s_tx_head++;
-            if (!s_tx_busy) {
-                s_tx_busy = 1U;
-                uint32_t send_slot = s_tx_tail & DAP_RING_MASK;
-                if (usbd_ep_start_write(busid, in_ep, s_tx_buf[send_slot], s_tx_len[send_slot]) < 0) {
-                    s_tx_busy = 0U;
-                }
-            }
         }
+        dap_try_kick_tx_locked(busid, in_ep);
         NVIC_EnableIRQ(USBHS_IRQn);
+
+        if (cdc_uart_poll) {
+            cdc_uart_poll(busid);
+        }
 
         /* Yield immediately after potentially long blocking commands (Delay / SWJ_Pins /
          * QueueCommands / ExecuteCommands) so waits cannot stack near the 12.8s IWDG limit. */

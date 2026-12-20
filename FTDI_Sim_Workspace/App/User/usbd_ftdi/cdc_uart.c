@@ -161,25 +161,32 @@ static uint8_t uart_line_err = 0; /* 锁存 FTDI Line Status 错误位: OE(0x02)
 
 static void uart_in_submit(uint8_t busid)
 {
+	NVIC_DisableIRQ(USBHS_IRQn);
 	if (uin_busy) {
+		NVIC_EnableIRQ(USBHS_IRQn);
 		return;
 	}
 	uint8_t tx_idx = uin_fill_idx;
 	uint16_t tx_len = uin_fill_len;
+	uint8_t saved_status1 = uart_usb_in_buf[tx_idx][1];
 	if (uart_line_err) {
 		uart_usb_in_buf[tx_idx][1] |= uart_line_err;
-		uart_line_err = 0;
 	}
-
-	uin_fill_idx ^= 1;
-	*(uint16_t *)&uart_usb_in_buf[uin_fill_idx][0] = STATUS_WORD;
-	uin_fill_len = 2;
 
 	uin_busy = 1;
 	int ret = usbd_ep_start_write(busid, g_uart_in_ep, uart_usb_in_buf[tx_idx], tx_len);
 	if (ret < 0) {
 		uin_busy = 0;
+		uart_usb_in_buf[tx_idx][1] = saved_status1;
+		NVIC_EnableIRQ(USBHS_IRQn);
+		return;
 	}
+
+	uart_line_err = 0;
+	uin_fill_idx ^= 1;
+	*(uint16_t *)&uart_usb_in_buf[uin_fill_idx][0] = STATUS_WORD;
+	uin_fill_len = 2;
+	NVIC_EnableIRQ(USBHS_IRQn);
 }
 
 static void cdc_bulk_out_cb(uint8_t busid, uint8_t ep, uint32_t nbytes)

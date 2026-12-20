@@ -170,6 +170,9 @@ int usbd_ep_open(uint8_t busid, const struct usb_endpoint_descriptor *ep)
         g_ch32_usbhs_udc.in_ep[ep_idx].ep_mps = USB_GET_MAXPACKETSIZE(ep->wMaxPacketSize);
         g_ch32_usbhs_udc.in_ep[ep_idx].ep_type = USB_GET_ENDPOINT_TYPE(ep->bmAttributes);
         g_ch32_usbhs_udc.in_ep[ep_idx].ep_enable = true;
+        if (ep_idx > 0) {
+            epx_tx_data_toggle[ep_idx - 1] = false;
+        }
         if (g_ch32_usbhs_udc.in_ep[ep_idx].ep_type == USB_ENDPOINT_TYPE_ISOCHRONOUS) {
             USBHS_DEVICE->ENDP_TYPE |= (1 << (ep_idx));
             USB_SET_TX_CTRL(ep_idx, USBHS_EP_T_RES_NAK | USBHS_EP_T_TOG_0);
@@ -187,8 +190,10 @@ int usbd_ep_close(uint8_t busid, const uint8_t ep)
 {
     uint8_t ep_idx = USB_EP_GET_IDX(ep);
     if (USB_EP_DIR_IS_OUT(ep)) {
+        g_ch32_usbhs_udc.out_ep[ep_idx].ep_enable = false;
         USBHS_DEVICE->ENDP_CONFIG &= ~(1 << (ep_idx + 16));
     } else {
+        g_ch32_usbhs_udc.in_ep[ep_idx].ep_enable = false;
         USBHS_DEVICE->ENDP_CONFIG &= ~(1 << (ep_idx));
     }
     return 0;
@@ -241,9 +246,9 @@ int usbd_ep_is_stalled(uint8_t busid, const uint8_t ep, uint8_t *stalled)
     uint8_t ep_idx = USB_EP_GET_IDX(ep);
 
     if (USB_EP_DIR_IS_OUT(ep)) {
-        *stalled = USB_GET_RX_CTRL(ep_idx) & USBHS_EP_R_RES_STALL ? 1 : 0;
+        *stalled = ((USB_GET_RX_CTRL(ep_idx) & USBHS_EP_R_RES_MASK) == USBHS_EP_R_RES_STALL) ? 1 : 0;
     } else {
-        *stalled = USB_GET_TX_CTRL(ep_idx) & USBHS_EP_T_RES_STALL ? 1 : 0;
+        *stalled = ((USB_GET_TX_CTRL(ep_idx) & USBHS_EP_T_RES_MASK) == USBHS_EP_T_RES_STALL) ? 1 : 0;
     }
     return 0;
 }
@@ -343,10 +348,10 @@ void USBD_IRQHandler(uint8_t busid)
 
     intflag = USBHS_DEVICE->INT_FG;
 
-    /* 事件按因果序处理: 总线复位最优先(丢弃全部在途状态),
+    /* 事件按因果序处理: 总线复位最优先(丢弃全部在途状态并立即返回),
      * SETUP 先于其数据/状态阶段的 TRANSFER 事件分发 */
     if (intflag & USBHS_DETECT_FLAG) {
-        USBHS_DEVICE->INT_FG = USBHS_DETECT_FLAG;
+        USBHS_DEVICE->INT_FG = USBHS_DETECT_FLAG | USBHS_SETUP_FLAG | USBHS_TRANSFER_FLAG;
 
         memset(&g_ch32_usbhs_udc, 0, sizeof(struct ch32_usbhs_udc));
         ch32_usbhs_ep0_prepare();
@@ -360,6 +365,7 @@ void USBD_IRQHandler(uint8_t busid)
 
         usbd_event_reset_handler(0);
         ch32_usbhs_ep0_prepare();
+        return;
     }
 
     if (intflag & USBHS_SETUP_FLAG) {
@@ -371,8 +377,9 @@ void USBD_IRQHandler(uint8_t busid)
     }
 
     if (intflag & USBHS_TRANSFER_FLAG) {
-        ep_idx = (USBHS_DEVICE->INT_ST) & MASK_UIS_ENDP;
-        token = (((USBHS_DEVICE->INT_ST) & MASK_UIS_TOKEN) >> 4) & 0x03;
+        uint8_t int_st = USBHS_DEVICE->INT_ST;
+        ep_idx = int_st & MASK_UIS_ENDP;
+        token = ((int_st & MASK_UIS_TOKEN) >> 4) & 0x03;
 
         if (token == PID_IN) {
             USB_SET_TX_CTRL(ep_idx, (USB_GET_TX_CTRL(ep_idx) & ~(USBHS_EP_T_RES_MASK | USBHS_EP_T_TOG_MASK)) | USBHS_EP_T_RES_NAK | USBHS_EP_T_TOG_0);
@@ -436,9 +443,10 @@ void USBD_IRQHandler(uint8_t busid)
                 }
             }
         } else if (token == PID_OUT) {
+            uint16_t rx_len = USBHS_DEVICE->RX_LEN;
             USB_SET_RX_CTRL(ep_idx, (USB_GET_RX_CTRL(ep_idx) & ~USBHS_EP_R_RES_MASK) | USBHS_EP_R_RES_NAK);
             if (ep_idx == 0x00) {
-                read_count = USBHS_DEVICE->RX_LEN;
+                read_count = MIN((uint32_t)rx_len, g_ch32_usbhs_udc.out_ep[ep_idx].xfer_len);
 
                 g_ch32_usbhs_udc.out_ep[ep_idx].actual_xfer_len += read_count;
                 g_ch32_usbhs_udc.out_ep[ep_idx].xfer_len -= read_count;
@@ -455,8 +463,8 @@ void USBD_IRQHandler(uint8_t busid)
                     ep0_rx_data_toggle ^= 1;
                 }
             } else {
-                if (USBHS_DEVICE->INT_ST & USBHS_DEV_UIS_TOG_OK) {
-                    read_count = USBHS_DEVICE->RX_LEN;
+                if (int_st & USBHS_DEV_UIS_TOG_OK) {
+                    read_count = MIN((uint32_t)rx_len, g_ch32_usbhs_udc.out_ep[ep_idx].xfer_len);
 
                     g_ch32_usbhs_udc.out_ep[ep_idx].xfer_buf += read_count;
                     g_ch32_usbhs_udc.out_ep[ep_idx].actual_xfer_len += read_count;
@@ -468,6 +476,9 @@ void USBD_IRQHandler(uint8_t busid)
                         USB_SET_RX_DMA(ep_idx, (uint32_t)g_ch32_usbhs_udc.out_ep[ep_idx].xfer_buf);
                         USB_SET_RX_CTRL(ep_idx, (USB_GET_RX_CTRL(ep_idx) & ~USBHS_EP_R_RES_MASK) | USBHS_EP_R_RES_ACK);
                     }
+                } else if (g_ch32_usbhs_udc.out_ep[ep_idx].ep_enable) {
+                    /* Duplicate OUT retry (TOG_OK == 0): re-arm ACK so endpoint never wedges in NAK */
+                    USB_SET_RX_CTRL(ep_idx, (USB_GET_RX_CTRL(ep_idx) & ~USBHS_EP_R_RES_MASK) | USBHS_EP_R_RES_ACK);
                 }
             }
         }

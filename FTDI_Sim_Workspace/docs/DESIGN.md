@@ -194,3 +194,17 @@ CH32V307 默认主频 144 MHz 且 `SetSysClockTo144_HSE()` 将 APB1 (PCLK1) 配�
    - `DAP_TransferBlock` 写数据偏移为 `req + 5`（非 4 字节对齐），QingKe V4F 禁止非对齐 `lw`，必须保持字节组装读取。
    - `SPI2` Master Mode 3 切回 GPIO 模式前必须轮询 `BSY == 0`（仅 `RXNE == 1` 不足以保证末位 SCK 释放完成）。
    - `DAP_MAX_PACKET_SIZE` 保持 `512 B`（1× USB HS Bulk MPS），避免多 MPS 包在精确 512 B 载荷下触发 ZLP/短包协议分歧；配合 `DAP_PACKET_COUNT = 8` 与 `dap_transport_poll()` 单次最多排空 4 包，在标称 `144 MHz`（`36 MHz` SWCLK）下异步 Overlapped WinUSB 实测达 **读 `1.92 MB/s` / 写 `2.02 MB/s`**，`OC_TEST_MHZ=168`（`42 MHz` SWCLK）下达 **读 `2.24 MB/s` / 写 `2.16 MB/s`**（OpenOCD 实测 `1.58–1.93 MB/s`）。
+
+
+### 9.4 CMSIS-DAP 默认时钟策略与协议合规加固（v1.7.1）
+1. **默认时钟与上位机动态调速规范**：
+   - 固件上电默认 SWD 时钟设定为 **`1 MHz`**（`s_clock_hz = 1000000U`，对应 `SPI2 /256` = `562.5 kHz <= 1 MHz`），与 ARM 官方 DAPLink（`DAP_DEFAULT_SWJ_CLOCK = 1000000U`）及主流开源 CMSIS-DAP 固件保持一致，确保未主动下发时钟或低速/未锁 PLL 的目标芯片盲连必通。
+   - 完整支持标准 `DAP_SWJ_Clock (0x11)` 命令，Keil MDK、OpenOCD、pyOCD、IAR、probe-rs 连接时均可由上位机动态调速；固件按 `PCLK1` 自动选取**不超过请求频率**的最大可用分频挡位（`/4, /8, /16, /32, /64, /128, /256` 及低频 Bit-Bang）。
+2. **协议合规与跨芯片兼容性加固**：
+   - **`ID_DAP_TransferAbort (0x07)` ISR 实时抢占**：`dap_transport_on_rx_isr()` 识别到 `0x07` 时直接置位 `transfer_abort` 并立即重装 OUT 端点（按 CMSIS-DAP 规范无响应包），可实时打断陷入长 `WAIT` 重试的传输。
+   - **全挡位 ACK/TA 不超频**：`s_spi_fast_burst` 仅在 `clock_hz >= PCLK1/4`（标频 `>= 36 MHz`）开启，9 MHz / 18 MHz 走带 `s_delay_loops` 限速的常规路径，杜绝中低速挡位下 GPIO 拍出的 ACK/TA 脉冲超过主机设定频率。
+   - **极速路径 1-nop $t_{ov}$ 采样裕量**：`>= 36 MHz` 快速读/写路径在 `SWCLK` 下降沿（`BCR`）与 `SWDIO` 采样（`INDR`）之间插入 1 条 `nop`（约 +7 ns 建立窗口），提升不同目标芯片 $t_{ov}$ 兼容性，吞吐损失 `< 1.5%`；同步补齐 `dap_phy_swd_write_block()` `count == 0` 提前返回。
+3. **三接口满载并发冲突治理（v1.7.2，经三路独立代码审查闭环）**：
+   - **CH32 USBHS 驱动加固（`usb_dc_usbhs.c`，同步提交至 `CherryUSB_Fork` `fix/ch32-usbhs-transfer-state` @ `48665e7e`）**：在 `USBD_IRQHandler()` 中单次快照 `INT_ST` 与 `RX_LEN`，对 `PID_OUT` 接收字节数按 `xfer_len` 钳位防无符号下溢；`DETECT` 总线复位清除待处理标志后立即 `return` 避免穿透至已清零的端点上下文；`TOG_OK == 0` 重复 OUT 重试不再永久卡死在 `NAK`；修复 `usbd_ep_is_stalled()` 位掩码误判、`usbd_ep_close()` 清 `ep_enable` 及 `usbd_ep_open()` 复位软件 TX toggle。
+   - **UART 6 Mbps 抗突发与 DMA 仲裁隔离（`cdc_uart.h/.c` + `ftdi_mpsse.c`）**：将 `UART_RX_DMA_SIZE` 扩至 `8192 B`（6 Mbps 下由 `3.41 ms` 扩至 `13.65 ms` 裕量）、`UART_TX_RING_SIZE` 扩至 `4096 B`；将 `SPI1` RX/TX DMA 优先级降至 `High`/`Medium`，使 `USART2 RX (DMA1_Ch6)` 成为 `DMA1` 唯一 `VeryHigh` 通道；`uart_in_submit()` 与 `jtag_in_submit()` 均加 `USBHS_IRQn` 临界区保护，且仅在 `usbd_ep_start_write() == 0` 成功后翻转乒乓缓冲，杜绝偶发提交失败静默丢包。
+   - **CMSIS-DAP 传输层自愈与公平让出（`dap_transport_usb.c` + `dap_phy_ch32v30x.c`）**：`dap_transport_poll()` 入口无条件执行幂等 `dap_try_kick_tx_locked()` / `dap_try_arm_rx_locked()` 并校验所有 `usbd_ep_start_read()` 返回值，单轮执行预算收紧为 `2` 包且每包后穿插 `cdc_uart_poll()`；`swd_spi_rx_u32_fast()` / `swd_spi_tx_u32_fast()` 等关中断热路径全部补齐有界超时计数（`2000` 次），保证 `USBHS_IRQn` 绝不漏恢复。

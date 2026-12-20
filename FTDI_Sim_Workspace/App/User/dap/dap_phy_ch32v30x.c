@@ -238,10 +238,12 @@ SWD_ALWAYS_INLINE void swd_spi_tx_u8(uint8_t b)
 SWD_ALWAYS_INLINE void swd_spi_tx_u8_fast(uint8_t b)
 {
     SPI_TypeDef *spi = SWD_SPI_PERIPH;
+    uint32_t to = 2000U;
     spi->DATAR = b;
-    while ((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) {}
+    while (((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) && --to) {}
     (void)spi->DATAR;
-    while (spi->STATR & SPI_I2S_FLAG_BSY) {}
+    to = 2000U;
+    while ((spi->STATR & SPI_I2S_FLAG_BSY) && --to) {}
 }
 
 SWD_ALWAYS_INLINE uint32_t swd_spi_rx_u32(void)
@@ -291,21 +293,22 @@ SWD_ALWAYS_INLINE void swd_usbhs_irq_unmask(void)
 SWD_ALWAYS_INLINE uint32_t swd_spi_rx_u32_fast(void)
 {
     SPI_TypeDef *spi = SWD_SPI_PERIPH;
+    uint32_t to;
     swd_usbhs_irq_mask();
     spi->DATAR = 0xFFU;
-    while ((spi->STATR & SPI_I2S_FLAG_TXE) == 0U) {}
+    to = 2000U; while (((spi->STATR & SPI_I2S_FLAG_TXE) == 0U) && --to) {}
     spi->DATAR = 0xFFU;
-    while ((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) {}
+    to = 2000U; while (((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) && --to) {}
     uint32_t r0 = (uint8_t)spi->DATAR;
     spi->DATAR = 0xFFU;
-    while ((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) {}
+    to = 2000U; while (((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) && --to) {}
     uint32_t r1 = (uint8_t)spi->DATAR;
     spi->DATAR = 0xFFU;
-    while ((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) {}
+    to = 2000U; while (((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) && --to) {}
     uint32_t r2 = (uint8_t)spi->DATAR;
-    while ((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) {}
+    to = 2000U; while (((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) && --to) {}
     uint32_t r3 = (uint8_t)spi->DATAR;
-    while (spi->STATR & SPI_I2S_FLAG_BSY) {}
+    to = 2000U; while ((spi->STATR & SPI_I2S_FLAG_BSY) && --to) {}
     swd_usbhs_irq_unmask();
     return r0 | (r1 << 8) | (r2 << 16) | (r3 << 24);
 }
@@ -313,21 +316,22 @@ SWD_ALWAYS_INLINE uint32_t swd_spi_rx_u32_fast(void)
 SWD_ALWAYS_INLINE void swd_spi_tx_u32_fast(uint32_t val)
 {
     SPI_TypeDef *spi = SWD_SPI_PERIPH;
+    uint32_t to;
     swd_usbhs_irq_mask();
     spi->DATAR = (uint8_t)(val & 0xFFU);
-    while ((spi->STATR & SPI_I2S_FLAG_TXE) == 0U) {}
+    to = 2000U; while (((spi->STATR & SPI_I2S_FLAG_TXE) == 0U) && --to) {}
     spi->DATAR = (uint8_t)((val >> 8) & 0xFFU);
-    while ((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) {}
+    to = 2000U; while (((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) && --to) {}
     (void)spi->DATAR;
     spi->DATAR = (uint8_t)((val >> 16) & 0xFFU);
-    while ((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) {}
+    to = 2000U; while (((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) && --to) {}
     (void)spi->DATAR;
     spi->DATAR = (uint8_t)((val >> 24) & 0xFFU);
-    while ((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) {}
+    to = 2000U; while (((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) && --to) {}
     (void)spi->DATAR;
-    while ((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) {}
+    to = 2000U; while (((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) && --to) {}
     (void)spi->DATAR;
-    while (spi->STATR & SPI_I2S_FLAG_BSY) {}
+    to = 2000U; while ((spi->STATR & SPI_I2S_FLAG_BSY) && --to) {}
     swd_usbhs_irq_unmask();
 }
 #endif
@@ -397,11 +401,11 @@ void dap_phy_set_clock(uint32_t clock_hz)
     } else if (clock_hz >= (pclk / 8U)) {
         s_spi_br = SPI_BaudRatePrescaler_8;
         s_use_spi = 1U;
-        s_spi_fast_burst = 1U;
+        s_spi_fast_burst = 0U;
     } else if (clock_hz >= (pclk / 16U)) {
         s_spi_br = SPI_BaudRatePrescaler_16;
         s_use_spi = 1U;
-        s_spi_fast_burst = 1U;
+        s_spi_fast_burst = 0U;
     } else if (clock_hz >= (pclk / 32U)) {
         s_spi_br = SPI_BaudRatePrescaler_32;
         s_use_spi = 1U;
@@ -427,13 +431,10 @@ void dap_phy_set_clock(uint32_t clock_hz)
     }
 #endif
 
-    if (clock_hz > 10000000U) {
-        s_delay_loops = 0U;
-        return;
-    }
-    /* Each half-period loop takes ~4 cycles plus GPIO overhead (~12 cycles) */
+    /* Keep GPIO ACK/TA/bit-bang SWCLK <= requested clock_hz across all speed tiers.
+     * Base GPIO half-period overhead is ~6 cycles; each delay loop adds ~4 cycles. */
     uint32_t half_cycles = SystemCoreClock / (2U * clock_hz);
-    s_delay_loops = (half_cycles > 14U) ? ((half_cycles - 14U) / 4U) : 0U;
+    s_delay_loops = (half_cycles > 6U) ? (((half_cycles - 6U) / 4U) + 1U) : 0U;
 }
 
 void dap_phy_swd_configure(uint8_t turnaround, uint8_t data_phase)
@@ -875,16 +876,16 @@ SWD_ALWAYS_INLINE uint8_t swd_spi_fast_read_one(uint8_t req_byte, uint32_t *out_
     for (;;) {
         gpiob->CFGHR = cfghr_spi_tx;
         spi->DATAR = req_byte;
-        while ((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) {}
+        uint32_t to = 2000U; while (((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) && --to) {}
         (void)spi->DATAR;
-        while (spi->STATR & SPI_I2S_FLAG_BSY) {}
+        to = 2000U; while ((spi->STATR & SPI_I2S_FLAG_BSY) && --to) {}
         gpiob->CFGHR = cfghr_gpio_rx;
 
-        /* 1-cycle Host->Target turnaround + 3-bit ACK (register-cached, 0-nop APB2 timing) */
-        gpiob->BCR = clk; gpiob->BSHR = clk;
-        gpiob->BCR = clk; uint32_t r0 = gpiob->INDR; gpiob->BSHR = clk;
-        gpiob->BCR = clk; uint32_t r1 = gpiob->INDR; gpiob->BSHR = clk;
-        gpiob->BCR = clk; uint32_t r2 = gpiob->INDR; gpiob->BSHR = clk;
+        /* 1-cycle Host->Target turnaround + 3-bit ACK (1-nop t_ov margin before INDR) */
+        gpiob->BCR = clk; __asm volatile ("nop"); gpiob->BSHR = clk;
+        gpiob->BCR = clk; __asm volatile ("nop"); uint32_t r0 = gpiob->INDR; gpiob->BSHR = clk;
+        gpiob->BCR = clk; __asm volatile ("nop"); uint32_t r1 = gpiob->INDR; gpiob->BSHR = clk;
+        gpiob->BCR = clk; __asm volatile ("nop"); uint32_t r2 = gpiob->INDR; gpiob->BSHR = clk;
 
         uint32_t ack = ((r0 >> 14) & 1U) | ((r1 >> 13) & 2U) | ((r2 >> 12) & 4U);
         if (__builtin_expect(ack == SWD_ACK_OK, 1)) {
@@ -892,8 +893,8 @@ SWD_ALWAYS_INLINE uint8_t swd_spi_fast_read_one(uint8_t req_byte, uint32_t *out_
             uint32_t val = swd_spi_rx_u32_fast();
             gpiob->CFGHR = cfghr_gpio_rx;
 
-            gpiob->BCR = clk; uint32_t rp = gpiob->INDR; gpiob->BSHR = clk; /* Parity */
-            gpiob->BCR = clk; gpiob->BSHR = clk;                            /* Target->Host TA */
+            gpiob->BCR = clk; __asm volatile ("nop"); uint32_t rp = gpiob->INDR; gpiob->BSHR = clk; /* Parity */
+            gpiob->BCR = clk; __asm volatile ("nop"); gpiob->BSHR = clk;                            /* Target->Host TA */
 
             if (__builtin_expect((swd_parity32(val) ^ ((rp >> 14) & 1U)) != 0U, 0)) {
                 return 0x08U;
@@ -985,15 +986,15 @@ SWD_HOT_O2 uint8_t dap_phy_swd_read_block(uint8_t request, uint8_t *dst_le, uint
                     done++;
                 }
 
-                while ((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) {}
+                uint32_t to = 2000U; while (((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) && --to) {}
                 (void)spi->DATAR;
-                while (spi->STATR & SPI_I2S_FLAG_BSY) {}
+                to = 2000U; while ((spi->STATR & SPI_I2S_FLAG_BSY) && --to) {}
                 gpiob->CFGHR = cfghr_gpio_rx;
 
-                gpiob->BCR = clk; gpiob->BSHR = clk;
-                gpiob->BCR = clk; uint32_t r0 = gpiob->INDR; gpiob->BSHR = clk;
-                gpiob->BCR = clk; uint32_t r1 = gpiob->INDR; gpiob->BSHR = clk;
-                gpiob->BCR = clk; uint32_t r2 = gpiob->INDR; gpiob->BSHR = clk;
+                gpiob->BCR = clk; __asm volatile ("nop"); gpiob->BSHR = clk;
+                gpiob->BCR = clk; __asm volatile ("nop"); uint32_t r0 = gpiob->INDR; gpiob->BSHR = clk;
+                gpiob->BCR = clk; __asm volatile ("nop"); uint32_t r1 = gpiob->INDR; gpiob->BSHR = clk;
+                gpiob->BCR = clk; __asm volatile ("nop"); uint32_t r2 = gpiob->INDR; gpiob->BSHR = clk;
 
                 uint32_t a = ((r0 >> 14) & 1U) | ((r1 >> 13) & 2U) | ((r2 >> 12) & 4U);
                 if (__builtin_expect(a == SWD_ACK_OK, 1)) {
@@ -1001,8 +1002,8 @@ SWD_HOT_O2 uint8_t dap_phy_swd_read_block(uint8_t request, uint8_t *dst_le, uint
                     prev_val = swd_spi_rx_u32_fast();
                     gpiob->CFGHR = cfghr_gpio_rx;
 
-                    gpiob->BCR = clk; prev_rp = gpiob->INDR; gpiob->BSHR = clk;
-                    gpiob->BCR = clk; gpiob->BSHR = clk;
+                    gpiob->BCR = clk; __asm volatile ("nop"); prev_rp = gpiob->INDR; gpiob->BSHR = clk;
+                    gpiob->BCR = clk; __asm volatile ("nop"); gpiob->BSHR = clk;
                     has_prev = 1U;
                     ack = SWD_ACK_OK;
                     break;
@@ -1075,6 +1076,11 @@ SWD_HOT_O2 uint8_t dap_phy_swd_write_block(uint8_t request, const uint8_t *src_l
     uint16_t done = 0U;
     uint8_t ack = SWD_ACK_OK;
 
+    if (count == 0U) {
+        *done_count = 0U;
+        return SWD_ACK_OK;
+    }
+
 #if defined(SWD_SPI_DUAL_WIRE) && (SWD_SPI_DUAL_WIRE == 1) && defined(SWD_SPI_BURST_FAST) && (SWD_SPI_BURST_FAST == 1)
     if (s_connected && s_use_spi && s_spi_fast_burst && (s_delay_loops == 0U) &&
         (s_turnaround == 1U) && (s_idle_cycles == 0U)) {
@@ -1109,19 +1115,19 @@ SWD_HOT_O2 uint8_t dap_phy_swd_write_block(uint8_t request, const uint8_t *src_l
                 uint32_t par_bshr = (clk << 16)
                                   | (par ? (uint32_t)SWD_DIO_PIN : ((uint32_t)SWD_DIO_PIN << 16));
 
-                while ((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) {}
+                uint32_t to = 2000U; while (((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) && --to) {}
                 (void)spi->DATAR;
-                while (spi->STATR & SPI_I2S_FLAG_BSY) {}
+                to = 2000U; while ((spi->STATR & SPI_I2S_FLAG_BSY) && --to) {}
                 gpiob->CFGHR = cfghr_gpio_rx;
 
-                gpiob->BCR = clk; gpiob->BSHR = clk;
-                gpiob->BCR = clk; uint32_t r0 = gpiob->INDR; gpiob->BSHR = clk;
-                gpiob->BCR = clk; uint32_t r1 = gpiob->INDR; gpiob->BSHR = clk;
-                gpiob->BCR = clk; uint32_t r2 = gpiob->INDR; gpiob->BSHR = clk;
+                gpiob->BCR = clk; __asm volatile ("nop"); gpiob->BSHR = clk;
+                gpiob->BCR = clk; __asm volatile ("nop"); uint32_t r0 = gpiob->INDR; gpiob->BSHR = clk;
+                gpiob->BCR = clk; __asm volatile ("nop"); uint32_t r1 = gpiob->INDR; gpiob->BSHR = clk;
+                gpiob->BCR = clk; __asm volatile ("nop"); uint32_t r2 = gpiob->INDR; gpiob->BSHR = clk;
 
                 uint32_t a = ((r0 >> 14) & 1U) | ((r1 >> 13) & 2U) | ((r2 >> 12) & 4U);
                 if (__builtin_expect(a == SWD_ACK_OK, 1)) {
-                    gpiob->BCR = clk; gpiob->BSHR = clk;
+                    gpiob->BCR = clk; __asm volatile ("nop"); gpiob->BSHR = clk;
                     gpiob->CFGHR = cfghr_spi_tx;
                     swd_spi_tx_u32_fast(val);
                     gpiob->CFGHR = cfghr_gpio_tx;

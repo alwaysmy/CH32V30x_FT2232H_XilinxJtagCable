@@ -542,11 +542,13 @@ static void jtag_in_submit(uint8_t busid, uint8_t wait_if_busy)
 		}
 	}
 
+	NVIC_DisableIRQ(USBHS_IRQn);
+	if (jtag_write_busy) {
+		NVIC_EnableIRQ(USBHS_IRQn);
+		return;
+	}
 	uint8_t tx_idx = jtag_fill_idx;
 	int tx_len = jtag_resp_size;
-	jtag_fill_idx ^= 1;
-	*(uint16_t *)&jtag_resp_buf[jtag_fill_idx][0] = STATUS_WORD;
-	jtag_resp_size = 2;
 
 	jtag_write_busy = 1;
 	dbg_cnt_in_start++;
@@ -554,9 +556,14 @@ static void jtag_in_submit(uint8_t busid, uint8_t wait_if_busy)
 	if (ret < 0) {
 		dbg_cnt_in_fail++;
 		jtag_write_busy = 0;
+		NVIC_EnableIRQ(USBHS_IRQn);
 		return;
 	}
+	jtag_fill_idx ^= 1;
+	*(uint16_t *)&jtag_resp_buf[jtag_fill_idx][0] = STATUS_WORD;
+	jtag_resp_size = 2;
 	dbg_cnt_flush_ok++;
+	NVIC_EnableIRQ(USBHS_IRQn);
 
 	/* 快照 EP1 IN 硬件寄存器状态 */
 	dbg_ep1_tx_ctrl = *(volatile uint8_t  *)(0x40023400 + 0xDE);

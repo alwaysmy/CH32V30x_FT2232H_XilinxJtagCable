@@ -629,7 +629,7 @@ static void spi1_dma_burst(const uint8_t *tx_buf, uint8_t *rx_buf, uint16_t len,
 		JTAG_SPI_RX_CH->CNTR  = len;
 		JTAG_SPI_RX_CH->CFGR  = DMA_DIR_PeripheralSRC | DMA_MemoryInc_Enable |
 		                        DMA_PeripheralDataSize_Byte | DMA_MemoryDataSize_Byte |
-		                        DMA_Priority_VeryHigh;
+		                        DMA_Priority_High;
 		JTAG_HWSPI->CTLR2 |= SPI_I2S_DMAReq_Rx;
 		JTAG_SPI_RX_CH->CFGR |= 0x0001U;
 	}
@@ -640,7 +640,7 @@ static void spi1_dma_burst(const uint8_t *tx_buf, uint8_t *rx_buf, uint16_t len,
 	JTAG_SPI_TX_CH->CFGR  = DMA_DIR_PeripheralDST |
 	                        (tx_buf ? DMA_MemoryInc_Enable : DMA_MemoryInc_Disable) |
 	                        DMA_PeripheralDataSize_Byte | DMA_MemoryDataSize_Byte |
-	                        DMA_Priority_High;
+	                        DMA_Priority_Medium;
 	JTAG_HWSPI->CTLR2 |= SPI_I2S_DMAReq_Tx;
 	JTAG_SPI_TX_CH->CFGR |= 0x0001U;
 

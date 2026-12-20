@@ -9,8 +9,8 @@
 #include "usbd_cdc.h"
 
 /* FT2232H Channel B: USART2 (PA2=TX, PA3=RX), DMA1_Ch7(TX) / DMA1_Ch6(RX) */
-#define UART_TX_RING_SIZE  2048
-#define UART_RX_DMA_SIZE   2048
+#define UART_TX_RING_SIZE  4096
+#define UART_RX_DMA_SIZE   8192
 
 void cdc_uart_init(uint8_t busid, uint8_t intf_num, uint8_t out_ep, uint8_t in_ep);
 void cdc_uart_reset(uint8_t busid);
