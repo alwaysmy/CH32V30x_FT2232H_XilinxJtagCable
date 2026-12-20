@@ -295,6 +295,82 @@
                     </Border>
                 </Grid>
             </TabItem>
+
+            <!-- TAB 3: Hardware Design Reference -->
+            <TabItem Header="  硬件设计参考 (原理图与接线)  " FontSize="13.5" Padding="10,6">
+                <ScrollViewer Margin="0,12,0,0" VerticalScrollBarVisibility="Auto">
+                    <StackPanel>
+                        <!-- 1. Core MCU & USBHS -->
+                        <Border Style="{StaticResource CardBorder}">
+                            <StackPanel>
+                                <TextBlock Text="1. 核心主控与 USBHS 最小系统 (CH32V307 / CH32V305)" FontSize="15" FontWeight="SemiBold" Foreground="#1F2328" Margin="0,0,0,8"/>
+                                <TextBlock TextWrapping="Wrap" FontSize="13" Foreground="#24292F" LineHeight="21">
+                                    • <Bold>主控选型</Bold>：CH32V307RCT6（256 KB 零等待 Flash / 64 KB SRAM，8 对 USBHS 硬件端点）或 CH32V305GBU6/CCT6（128 KB Flash / 32 KB SRAM，8 对端点）。
+                                    <LineBreak/>• <Bold>外部晶振</Bold>：必须接 <Bold>8.000 MHz</Bold> 无源晶振（OSC_IN / OSC_OUT），芯片内部 PLL 倍频至 144 MHz 且 USBHS PHY 依赖 HSE 480 Mbps 锁相。
+                                    <LineBreak/>• <Bold>USB 2.0 High-Speed 接口</Bold>：<Bold>PB7 = USBHS_DP</Bold>、<Bold>PB6 = USBHS_DM</Bold>；CH32V30x 内置高速 PHY 与上拉，差分线按 90 Ω 阻抗等长布线，无需外部 1.5 kΩ 上拉电阻，建议靠近 USB 座加低结电容 ESD 保护（&lt; 1 pF，如 USBLC6-2SC6）。
+                                    <LineBreak/>• <Bold>启动与调试</Bold>：BOOT0 经 10 kΩ 下拉到 GND；预留板载 WCH-LinkE SWD（PA13/PA14）仅用于首次灌录 Bootloader V2.1.0，后续全部通过本工具免驱 WinUSB 升级。
+                                </TextBlock>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 2. Pinout Table -->
+                        <Border Style="{StaticResource CardBorder}">
+                            <StackPanel>
+                                <TextBlock Text="2. 三接口核心引脚映射对照 (PMODMaster CH32V307 vs A7 CH32V305)" FontSize="15" FontWeight="SemiBold" Foreground="#1F2328" Margin="0,0,0,8"/>
+                                <Border Background="#F6F8FA" CornerRadius="6" Padding="12,10" BorderBrush="#D0D7DE" BorderThickness="1">
+                                    <TextBlock FontFamily="Cascadia Mono, Consolas" FontSize="12.5" Foreground="#1F2328" TextWrapping="NoWrap">
+通道 / 功能              信号       PMODMaster (V307)           A7 板型 (V305)              硬件加速 / 说明
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+MI_00 JTAG (Channel A)   TMS        PA4 (GPIO_PP)               PD2 (GPIO_PP)               最高 36 MHz TCK
+                         TCK        PA5 (SPI1_SCK)              PC10 (SPI3_SCK Remap)       SPI+DMA 零拷贝流式移位
+                         TDO        PA6 (SPI1_MISO)             PC11 (SPI3_MISO Remap)      输入浮空，支持读回
+                         TDI        PA7 (SPI1_MOSI)             PC12 (SPI3_MOSI Remap)      2x512 B Ping-Pong 缓冲
+MI_01 UART (Channel B)   TXD        PA2 (USART2_TX, DMA1_Ch7)   PC2 (UART7_TX, DMA2_Ch8)    实测 6 Mbps 连续 0 误码
+                         RXD        PA3 (USART2_RX, DMA1_Ch6)   PC3 (UART7_RX, DMA2_Ch9)    8 KB Circular DMA 接收
+MI_02 CMSIS-DAP (SWD)    SWCLK      PB13 (SPI2_SCK)             按需配置                    最高 36 MHz (144 MHz 主频)
+                         SWDIO_OUT  PB15 (SPI2_MOSI) --[330~470Ω]--> SWDIO                  双线硬件加速核心串阻
+                         SWDIO_IN   PB14 (SPI2_MISO) -------------> SWDIO                   直连目标 SWDIO 读回
+                         SWD_nRST   PB12 (GPIO_OD)              按需配置                    开漏输出，外接 10 kΩ 上拉
+USB 2.0 HS               D+ / D-    PB7 / PB6                   PB7 / PB6                   480 Mbps HS / 12 Mbps FS
+                                    </TextBlock>
+                                </Border>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 3. SPI2 Dual-Wire SWD Circuit -->
+                        <Border Style="{StaticResource CardBorder}">
+                            <StackPanel>
+                                <TextBlock Text="3. CMSIS-DAP v2 SWD 双线硬件加速电路 (强烈推荐，实测突破 2.0 MB/s)" FontSize="15" FontWeight="SemiBold" Foreground="#1F2328" Margin="0,0,0,8"/>
+                                <Border Background="#DDF4FF" BorderBrush="#54AEFF" BorderThickness="1" CornerRadius="6" Padding="12,8" Margin="0,0,0,8">
+                                    <TextBlock FontFamily="Cascadia Mono, Consolas" FontSize="12.5" Foreground="#0550AE">
+CH32 PB15 (SPI2_MOSI) ────[ 330Ω ~ 470Ω ]────┬────▶ Target SWDIO
+CH32 PB14 (SPI2_MISO) ───────────────────────┘
+CH32 PB13 (SPI2_SCK)  ────────────────────────────▶ Target SWCLK (建议串 22Ω~33Ω 阻尼)
+CH32 PB12 (GPIO_OD)   ────────────────────────────▶ Target nRST  (可选，开漏)
+                                    </TextBlock>
+                                </Border>
+                                <TextBlock TextWrapping="Wrap" FontSize="13" Foreground="#24292F" LineHeight="21">
+                                    • <Bold>330 Ω ~ 470 Ω 串阻作用</Bold>：防止 SWD Turnaround 换向瞬间主机推挽输出与目标芯片驱动冲突，同时不影响 36 MHz 上升沿建立时间（PB14 直连目标侧采样，读阶段 PB15 切浮空输入）。
+                                    <LineBreak/>• <Bold>兼容单线回退</Bold>：若旧 PCB 未引出 PB15，可在「引脚与编译配置生成器」取消勾选「SWD 双线加速」，固件自动切回 PB14 单线 GPIO Bit-Bang 模式。
+                                    <LineBreak/>• <Bold>目标板供电与电平</Bold>：直连支持 3.3 V 目标芯片；若需兼容 1.8 V ~ 5.0 V 宽压目标板，在 JTAG/SWD/UART 出口加方向可控电平转换芯片（如 SN74AXC4T774 / TXU0204）。
+                                </TextBlock>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 4. Optional IO & 4-EP MCU Notes -->
+                        <Border Style="{StaticResource CardBorder}" Margin="0">
+                            <StackPanel>
+                                <TextBlock Text="4. 可选外设、12 路 MPSSE GPIO 与 4 端点 MCU (GD32F350) 架构边界" FontSize="15" FontWeight="SemiBold" Foreground="#1F2328" Margin="0,0,0,8"/>
+                                <TextBlock TextWrapping="Wrap" FontSize="13" Foreground="#24292F" LineHeight="21">
+                                    • <Bold>状态指示灯与可选控制脚</Bold>：默认支持单颗状态 LED（呼吸/快闪指示 JTAG/UART/DAP 活动，引脚可在 Tab 2 任意指定）；物理 Bootloader 按键（默认 PA8）、硬件 nRST（ADBUS4 / PB0）与 VREF 检测（ADBUS7 / PB1）按需在 Tab 2 勾选启用。
+                                    <LineBreak/>• <Bold>12 路扩展 MPSSE GPIO</Bold>：Channel A 支持通过 FTDI 0x80/0x81（ADBUS4~7）与 0x82/0x83（ACBUS0~7）控制最多 12 路独立 IO，适合控制 FPGA 复位、模式脚或板级电源使能。
+                                    <LineBreak/>• <Bold>4 端点 MCU 移植约束（如 GD32F350，仅有 EP0~EP3）</Bold>：Windows 官方 ftdibus.sys 硬编码校验端点号（MI_00 必须 0x81/0x02，MI_01 必须 0x83/0x04）。4 端点 MCU 可做「FT2232H MI_00 JTAG (0x81/0x02) + MI_01 描述符占位 + MI_02 WinUSB DAPLink (0x01/0x82)」免驱二合一，或单通道 FT232H (PID=0x6014)；若需真 JTAG + 串口共存，应选用 ≥ 5 对端点的 MCU（如 CH32V305/307）。
+                                </TextBlock>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
         </TabControl>
     </Grid>
 </Window>

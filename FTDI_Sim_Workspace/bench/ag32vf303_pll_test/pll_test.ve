@@ -1,0 +1,3 @@
+# Minimal VE for AG32VF303 SWD high-speed benchmark (8 MHz HSE -> 200 MHz PLL)
+SYSCLK 200
+HSECLK 8

@@ -48,21 +48,22 @@ cmake --build App/build -j 8
 | `DAP_PACKET_COUNT` | `App/User/board_cfg.h` / CMake `-D` | 2 的幂（`1..8`） | `8` | CMSIS-DAP v2 USB HS 非阻塞 RX/TX 流水队列深度（`8 × 512 B` 双向共 `8 KB` SRAM） |
 | `SWD_SPI_BURST_FAST` | `App/User/board_cfg.h` / CMake `-D` | `0` / `1` | `1` | `>= 9 MHz` 开启无 `fence.i` 2 字节无缝 32-bit `SPI2` 突发与 `TransferBlock` 软件流水线（标称 144 MHz 突破 **2.0 MB/s**） |
 
-### 独立固件升级与引脚配置上位机 (`tools/FTLinkStudio/`)
+### 独立固件升级、引脚配置与硬件参考上位机 (`tools/XLinkStudio/`)
 
 基于 **C# WPF (`net9.0-windows`, PerMonitorV2 High-DPI)** 编写，**内置原生 C# WinUSB IAP 源码**（直接操作 `winusb.dll` + `ftd2xx.dll`，**彻底告别 `WCHIAPToolCLI.exe` 与 CH375 驱动**）：
 - **Tab 1 — 固件升级与诊断**：支持 D2XX 带内 `0xF0` 版本查询与 Bootloader 软触发、Bootloader V2.1.0 (`VID=0x4348, PID=0x55E1`, MS OS 1.0 WCID 自动绑定系统 `WINUSB`) 免驱擦写/全片校验/自动重启闭环。
 - **Tab 2 — 引脚与编译配置生成器**：可视化配置 LED、Bootloader 按键、FT2232H Channel A 全部 **12 路扩展 MPSSE GPIO (`ADBUS4~7` + `ACBUS0~7`)** 及 `build_options.cmake` 选项，自动检测与 JTAG/UART/USB/SWD 的引脚冲突并一键生成 `App/User/board_cfg.h` 与 `App/build_options.cmake`。
+- **Tab 3 — 硬件设计参考（原理图与接线指南）**：完整硬件设计参考（CH32V307/305 最小系统与 USBHS、PMODMaster/A7 引脚对照、SPI2 双线 SWD `330~470 Ω` 串阻原理、4 端点 MCU 裁剪边界）已内置在 GUI 中，**请直接打开 `XLinkStudio.exe` 查看**。
 
 ```powershell
-# 构建 FTLinkStudio (需 .NET 9 SDK)
-dotnet build tools/FTLinkStudio/FTLinkStudio.csproj -c Release
+# 构建 XLinkStudio (需 .NET 9 SDK)
+dotnet build tools/XLinkStudio/XLinkStudio.csproj -c Release
 
-# 启动高分屏图形界面
-.\tools\FTLinkStudio\bin\Release\net9.0-windows\FTLinkStudio.exe
+# 启动高分屏图形界面（含「硬件设计参考」Tab）
+.\tools\XLinkStudio\bin\Release\net9.0-windows\XLinkStudio.exe
 
 # 无头 CLI 模式（便于脚本自动化）
-$exe = ".\tools\FTLinkStudio\bin\Release\net9.0-windows\FTLinkStudio.exe"
+$exe = ".\tools\XLinkStudio\bin\Release\net9.0-windows\XLinkStudio.exe"
 & $exe --list | Out-Host
 & $exe --info | Out-Host
 & $exe --flash App/build/CH32V30x_JtagCable.hex | Out-Host

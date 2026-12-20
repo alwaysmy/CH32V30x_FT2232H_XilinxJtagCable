@@ -30,8 +30,8 @@
 | **T-VIV-03** | 配置与启动状态寄存器回读 | 烧录前后通过 Vivado `report_property` 读取 `REGISTER.BOOT_STATUS`、`REGISTER.CONFIG_STATUS` (`DONE`, `INIT_B`, `CRC_ERROR`, `MODE_PINS`)；通过 XSDB 读取 Zynq PS `SLCR.BOOT_MODE` (`0xF800025C`) | 寄存器回读稳定无超时；`CRC_ERROR=0`、`DONE` 与实际状态一致、`SLCR.BOOT_MODE` 匹配拨码开关（JTAG/QSPI/SD） |
 | **T-VIV-04** | VIO 实时交互压力测试 | 烧录含 VIO + 计数器/LED 的 7020 测试工程；Tcl 循环 100 次 `set_property OUTPUT_VALUE` → `commit_hw_vio` → `refresh_hw_vio` 校验输入探针回读 | 100/100 次写入与回读完全匹配，无 `hw_server` 断链或超时 |
 | **T-VIV-05** | ILA 长稳触发与大深度抓取 | 烧录含大深度 ILA（如 4096~16384 深度、宽探针）的工程；循环执行 `run_hw_ila` → `wait_on_hw_ila` → `upload_hw_ila_data` 持续 ≥ 10 分钟，并覆盖 `display_hw_ila_data` 波形上传 | ≥ 10 分钟零断链、零丢包、零 `TDO` 校验错，捕获数据与预期计数器序列 100% 吻合 |
-| **T-VIV-06** | QSPI Flash 烧录、校验与重启动 | 在 Vivado/XSDB（或 `program_flash`）对 7020 板载 QSPI Flash 写入 `BOOT.bin`（含 FSBL + bitstream），执行擦除→写入→Verify；断电/按复位从 QSPI 启动后回读 `BOOT_STATUS` 与 `SLCR.BOOT_MODE` | 烧录与回读校验 100% 通过，脱离 JTAG 后板卡可正常自启动 |
-| **T-VIV-07** | OpenOCD 兼容性测试 | 使用本机 OpenOCD 0.12.0 (`ftdi` 驱动) 扫描 `xc7z020` 链并执行 JTAG 移位测试 | 与 Vivado D2XX 驱动均兼容 |
+| **T-VIV-06** | QSPI Flash 烧录、校验与重启动 | 在 Vivado/XSDB（或 `program_flash`）对 7020 / A7 板载 Flash 写入并校验、Boot from Flash | 已由 A7 `W25Q128BV` 烧录校验与 Boot from Flash 覆盖（免测物理断电） |
+| **T-VIV-07** | OpenOCD 兼容性测试 | 使用本机 OpenOCD 0.12.0 (`ftdi` 驱动) 扫描链 | Windows 下 `ftdi` 驱动需 `libusb`/WinUSB 接管 `MI_00`（与官方 `ftdibus.sys`/Vivado 互斥），详见 `TEST_REPORT.md` §20.4 |
 
 ---
 

@@ -19,7 +19,9 @@
 | 模拟 EEPROM | Flash 末尾扇区 / RAM 镜像 | 存储 VID/PID、SN (`012345A`/`012345B`)、厂商/产品字符串及 FTDI CRC16 校验 |
 | SRAM 总占用 | **13.0 KB / 32 KB** (40.6%) | 包含 CherryUSB 端点缓存、JTAG IN 双缓冲 (2×1024 B)、UART RX 环形 DMA (2048 B) 及 UART TX/IN 双缓冲 |
 
-### 1.2 引脚分配 (`PMODMaster_CH32V30x_20260405`)
+### 1.2 引脚分配与硬件设计参考 (`PMODMaster_CH32V30x_20260405`)
+
+> **完整硬件设计参考（含 CH32V307/305 最小系统、USBHS 走线、PMODMaster/A7 双板型引脚对照、SPI2 双线 SWD `330~470 Ω` 串阻原理及 4 端点 MCU 裁剪边界）已内置于 `tools/XLinkStudio` GUI 的「硬件设计参考」标签页，直接打开 `XLinkStudio.exe` 即可查阅。**
 
 | 通道 | 信号 | MCU 引脚 | 外设复用 / 模式 |
 |---|---|---|---|

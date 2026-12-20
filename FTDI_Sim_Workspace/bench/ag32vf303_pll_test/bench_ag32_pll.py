@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""
+AG32VF303 SWD speed benchmark (10 MHz HSI vs 200 MHz PLL) supporting both
+XLink CMSIS-DAP v2 and commercial DAPLink probes.
+"""
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+PIO_PKGS = Path(r"D:\MyPrograms\InstalledProgram\AgRV_pio\AgRV_pio\packages")
+OOCD = PIO_PKGS / "tool-agrv_openocd" / "bin" / "openocd.exe"
+SCRIPTS = PIO_PKGS / "tool-agrv_openocd" / "share" / "openocd" / "scripts"
+LOGIC_PIO = PIO_PKGS / "tool-agrv_logic" / "pio"
+AGRV_CFG = LOGIC_PIO / "agrv2k.cfg"
+
+
+def run_oocd(serial: str, speed_khz: int, cmds: str) -> subprocess.CompletedProcess:
+    init_cmd = (
+        f"set ADAPTER cmsis-dap; set ADAPTER_SERIAL {serial}; "
+        f"set TRANSPORT swd; set ADAPTER_SPEED {speed_khz}"
+    )
+    return subprocess.run(
+        [str(OOCD), "-s", str(SCRIPTS), "-c", init_cmd, "-f", str(AGRV_CFG), "-c", cmds],
+        cwd=str(LOGIC_PIO),
+        capture_output=True,
+        text=True,
+    )
+
+
+def do_info(serial: str, speed_khz: int) -> None:
+    cmds = (
+        "halt; "
+        "set devid [mrw 0x03000100]; set clk [mrw 0x0300000C]; "
+        "echo [format {DEVID=0x%08x CLK_CNTL=0x%08x} $devid $clk]; "
+        "check_logic; resume; exit"
+    )
+    r = run_oocd(serial, speed_khz, cmds)
+    out = r.stdout + "\n" + r.stderr
+    for line in out.splitlines():
+        if any(k in line for k in ("CMSIS-DAP:", "clock speed", "DPIDR", "DEVID=", "CLK_CNTL=", "Checking logic", "Error", "Warn")):
+            print(" ", line)
+    print(f"  RC={r.returncode}")
+
+
+def do_sweep(serial: str, speeds: list[int], size_kb: int = 32) -> None:
+    data = bytes(((i * 37 + 0x5A) & 0xFF) for i in range(size_kb * 1024))
+    with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as tf:
+        tf.write(data)
+        bin_path = tf.name
+    try:
+        bin_posix = bin_path.replace("\\", "/")
+        print(f"=== SWD Speed Sweep ({size_kb} KiB SRAM write + verify) ===")
+        for spd in speeds:
+            cmds = (
+                "halt; "
+                "set clk [mrw 0x0300000C]; "
+                "echo [format {CLK_CNTL=0x%08x} $clk]; "
+                f"load_image {{{bin_posix}}} 0x20004000 bin; "
+                f"verify_image {{{bin_posix}}} 0x20004000 bin; "
+                "resume; exit"
+            )
+            r = run_oocd(serial, spd, cmds)
+            out = r.stdout + "\n" + r.stderr
+            ok = (r.returncode == 0) and ("verified" in out) and ("Error" not in out)
+            clk_m = re.search(r"CLK_CNTL=(0x[0-9a-fA-F]+)", out)
+            spd_m = re.search(r"(\d+\.\d+\s+KiB/s)", out)
+            vfy_m = re.findall(r"(\d+\.\d+\s+KiB/s)", out)
+            rates = ", ".join(vfy_m) if vfy_m else ""
+            clk_s = clk_m.group(1) if clk_m else "?"
+            err_lines = [l.strip() for l in out.splitlines() if "Error" in l or "JUNK" in l]
+            err_s = f"  [{err_lines[0]}]" if (not ok and err_lines) else ""
+            print(f"  {spd:6d} kHz | {'PASS' if ok else 'FAIL'} | CLK={clk_s} | {rates}{err_s}")
+    finally:
+        if os.path.exists(bin_path):
+            os.remove(bin_path)
+
+
+def do_flash_pll(serial: str, speed_khz: int, bench_dir: Path) -> None:
+    mcu_bin = (bench_dir / ".pio" / "build" / "release" / "ag32vf303_pll_test.bin").resolve()
+    logic_bin = (bench_dir / ".pio" / "logic" / "pll_test.bin").resolve()
+    if not mcu_bin.exists() or not logic_bin.exists():
+        raise FileNotFoundError(f"Missing build artifacts: {mcu_bin} / {logic_bin}")
+    mcu_posix = str(mcu_bin).replace("\\", "/")
+    logic_posix = str(logic_bin).replace("\\", "/")
+    # Flash compressed logic to 0x80034000 via agrv flash_logic (or direct flash write + option)
+    # Use platformio's openocd logic command or flash write_image
+    cmds = (
+        "halt; "
+        f"flash write_image erase {{{mcu_posix}}} 0x80000000 bin; "
+        f"verify_image {{{mcu_posix}}} 0x80000000 bin; "
+        "reset run; exit"
+    )
+    r = run_oocd(serial, speed_khz, cmds)
+    print(r.stdout)
+    print(r.stderr)
+    print(f"MCU flash RC={r.returncode}")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--serial", required=True)
+    ap.add_argument("--mode", choices=["info", "sweep", "flash-mcu"], default="info")
+    ap.add_argument("--speed", type=int, default=1000)
+    ap.add_argument("--speeds", default="500,1000,1500,2000,4000,8000,10000,15000,18000,36000")
+    args = ap.parse_args()
+
+    if args.mode == "info":
+        do_info(args.serial, args.speed)
+    elif args.mode == "sweep":
+        speeds = [int(x) for x in args.speeds.split(",") if x.strip()]
+        do_sweep(args.serial, speeds)
+    elif args.mode == "flash-mcu":
+        do_flash_pll(args.serial, args.speed, Path(__file__).parent)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

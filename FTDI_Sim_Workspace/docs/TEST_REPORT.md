@@ -503,3 +503,34 @@
 | 216 MHz `/4` | `54.0 MHz` | FAIL | FAIL | FAIL（`ACK=0`） | 完全失步 |
 
 > **四款目标芯片高频上限横向对照（相同 330 Ω 串阻 + 短杜邦线）**：**RP2040** 稳定至 **`48.0 MHz`**（54 MHz 失步） > **GD32F350** 稳定至 **`42.0 MHz`**（48 MHz 失步） > **STM32G031** 稳定至 **`36.0 MHz`**（42/48 MHz 边缘偶发失步，54 MHz 完全失步） > **AG32VF303（10 MHz HSI）** 受片上 AHB3-AP CDC 窗口限制在默认 `idle=2` 下稳定至 **`1.0 MHz`**（拉大 `idle` 物理可达 15 MHz）。
+
+
+## 20. AG32VF303 商业 DAPLink 对照、`XL1549C1W` USB 现场取证与全量补测（2026-12-21）
+
+### 20.1 `XL1549C1W` USB `Pipe error` 现场 SWD 取证（非固件死机）
+在高频扫参切换期间观察到 `XL1549C1W` 在 Windows 侧返回 `Pipe error`，保持未复位现场通过板载 `WCH-LinkE` 读取 CH32V307RCT6 寄存器：
+- **CPU 与中断完全正常**：`dpc = 0x00008d76`（`led_hw_write`，`main.c:538` 主循环正常运行）、`mepc = 0x0000caa4`、`mcause = 0x80000055`（IRQ 85 = `USBHS_IRQn`）、`PFIC->ISR` 中 `USBHS_IRQn` 使能位正常、`IPR = 0`，无 HardFault 或关中断死锁。
+- **USBHS 寄存器状态健康但 SOF 停摆**：`CONTROL = 0x39`、`INT_EN = 0x27`、`DEV_AD = 0x15`（Addr 21）、`SPEED_TYPE = 0x01`（HS）、`UEP0/UEP5` 均处于正常 `NAK/ACK` 就绪态；但两次间隔 > 60 s 采样显示 **`USBHS->FRAME_NO` 始终冻结在 `0x4024` 不再递增**，证实是 Windows xHCI 主机端口停止发送 SOF（端口异常挂起），而当前固件未启用 `SUSPEND/RESUME` 自动重连。执行 `wlink reset` 重新拉起 D+ 后即刻恢复枚举与全功能通信。
+
+### 20.2 AG32VF303 商业 DAPLink（`LuatOS Air32 MINI DAPLink`）对照实测与 200 MHz PLL 工程存档
+将商业 **`LuatOS Air32 MINI DAPLink`**（`VID_0D28&PID_0204`，`CMSIS-DAP FW 2.1.0`，ARM 官方 DAPLink 架构）接入同一块 **AG32VF303（10 MHz HSI）** 进行背靠背对照：
+- **`agrv_openocd` 默认连接对比**：商业 `Air32 MINI DAPLink` 在 `100 ~ 1000 kHz` 全部连接失败（`-d3` 抓取到与早期未修复前完全一致的 `Found AHB3_AP at AP index: 0 (IDR=0x1FFF0011)` → `SWD ack not OK @ 4 JUNK`，进而触发 `agrv_openocd` 断言 `jtag_trst == 0`），因为标准 DAPLink 按主机下发执行 `idle=0`。而 **XLink (`XL1549C1W`) 因固件内建写后 `idle >= 2` 保底，开箱即通**。
+- **底层 `DAP_Transfer (0x05)` `频率 × idle_cycles` 矩阵对照（AG32VF303 @ 10 MHz HSI）**：
+
+| SWCLK 请求频率 | 商业 `Air32 MINI DAPLink` (`i0 / i2 / i4 / i8 / i16 / i32`) | 自研 `XLink` (`XL1549C1W`, `i0 / i2 / i4 / i8 / i16 / i32`) |
+|---|---|---|
+| `500 kHz` | `FAIL / PASS / PASS / PASS / PASS / PASS` | `PASS / PASS / PASS / PASS / PASS / PASS`（`1 MHz` 档实测 `562.5 kHz`） |
+| `1.0 / 2.25 MHz` | `FAIL / FAIL / PASS / PASS / PASS / PASS` | `FAIL / FAIL / PASS / PASS / PASS / PASS` |
+| `4.0 / 4.5 MHz` | `FAIL / FAIL / PASS / PASS / PASS / PASS` | `FAIL / FAIL / PASS / PASS / PASS / PASS` |
+| `8.0 / 9.0 MHz` | `FAIL / FAIL / FAIL / FAIL / PASS / PASS` | `FAIL / FAIL / FAIL / PASS / PASS / PASS` |
+| `10.0 MHz` | `FAIL / FAIL / FAIL / FAIL / PASS / PASS`（商业探针上限） | — |
+| `18.0 / 36.0 MHz` | 不支持 | `FAIL / FAIL / FAIL / FAIL / FAIL / PASS`（**物理 36.0 MHz PASS**） |
+
+- **定性结论**：`1.0 MHz` 上限 100% 源于 **AG32VF303 在 10 MHz HSI 下的内部 AHB3-AP 跨时钟域延迟（`~0.9~1.0 µs`）且不回 `SWD_ACK_WAIT`**，而非 XLink 下载器问题；XLink 在物理上限（36 MHz vs 10 MHz）与默认 `agrv_openocd` 开箱兼容性上均优于商业 DAPLink。
+- **200 MHz PLL 基准工程已存档**：`bench/ag32vf303_pll_test/`（`platformio.ini`、`pll_test.ve`、`src/main.c`、`bench_ag32_pll.py`、`README.md`），已完成 8 MHz HSE → 200 MHz PLL 逻辑位流与 1,540 B MCU 固件编译，待 AG32VF303 接回 `XL1549C1W` 即可一键烧录并扫频验证 200 MHz PLL 下的最高速率。
+
+### 20.3 `A7_CH32V305` 最新固件升级、`FT232H` 单通道回归与 `T-VIV-07` 说明
+- **`A7_CH32V305`（`XL19E80D` / `19E80DA`）更新复验**：使用最新 `main` 基线重新构建 `App/build_a7`（`20,328 B`），经 `XLinkStudio --flash --sn 19E80DA` 通过 WinUSB Bootloader `V2.1.0` 完成无损升级与 `--info` 复验 PASS。
+- **`FT232H` 单通道生产回归（`PID=0x6014`）**：`-DFTDI_DEV=FT232H -DFTDI_EXTRA_INTF=NONE` 编译 `16,740 B`（RAM 仅 `7.8 KB`），刷入 `XL1549C1W` 后 Windows 10 原生免驱枚举 `USB\VID_0403&PID_6014\XL1549C1`（`Status=OK`），`XLinkStudio --info --sn 1549C1` 回读 `IsUsbHighSpeed=true, HWSPI, UID_SN`，D2XX MPSSE `0xAA` 同步回包 `0xFA 0xAA` **PASS**；复验后已刷回默认 `FT2232H + WinUSB (MI_02)`（`34,112 B`）并确认 `1549C1A` 恢复正常。
+- **`T-VIV-07`（Windows OpenOCD 0.12.0 `ftdi` 驱动）**：在保持 `MI_00` 绑定官方 `ftdibus.sys`（兼容 Vivado/D2XX）的 Windows 主机上，OpenOCD `ftdi` 驱动因底层走 `libusb` 会返回 `LIBUSB_ERROR_NOT_SUPPORTED`（需用 Zadig 将 `MI_00` 替换为 WinUSB 方可直接跑 OpenOCD `ftdi`，与 Vivado D2XX 互斥；Linux 下无此限制）。
+- **硬件设计参考内置 GUI**：已在 `tools/XLinkStudio/MainWindow.xaml` 新增「硬件设计参考 (原理图与接线)」标签页（`dotnet build -c Release` 0 告警 0 错误），并同步更新 `README.md` 与 `docs/DESIGN.md` 指引。
