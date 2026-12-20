@@ -418,3 +418,18 @@
 | **UART 帧格式与高速回环 (`COM14`)** | `8N1 / 8E1 / 8O1 / 8N2`（`115200 bps`）及 `8N1 @ 6 Mbps` 各 `1,024 B` 硬件自环，100% 字节一致 | **PASS** |
 | **CMSIS-DAP v2 原始 WinUSB 命令** | `DAP_Info`（Vendor=`XLink`, Product=`XLink CMSIS-DAP v2`, Serial=`XL1549C1W`, FW=`2.1.0`, Caps=`0x01`, PktCnt=`8`, PktSz=`512`）、`DAP_HostStatus`、`DAP_Delay (5000 us)`、`DAP_SWJ_Pins`、`DAP_ExecuteCommands (0x7F)` 3 条命令批处理 | **PASS** |
 | **RP2040 18 MHz SWD 回归** | `pyOCD` `read32 0x00000000` 正确读回 `0x20041f00`，确认 `.noncacheable → .bss` 零回归 | **PASS** |
+
+## 17. FT2232H 端点重排与 4 端点 MCU（GD32F350）兼容架构实机对照实验（2026-12-20）
+
+为验证 **GD32F350（USBFS 仅 4 组双向端点 `EP0~EP3`，无物理 `EP4`）** 能否在保留 Windows 官方 `ftdibus.sys` 免驱的前提下实现多接口组合，在独立临时 worktree（`exp/ep-reuse-test`，基于 `e48bcd2`）修改 `usbd_ftdi.c` 端点分配并刷入 `CH32V307RCT6`（`XL19E80D`，`FT2232H PID=0x6010, bcdDevice=0x0700, bcdUSB=0x0210`）进行三组对照实测：
+
+| 实验组 | `MI_00` (JTAG) | `MI_01` (Port B) | `MI_02` (WinUSB DAP) | Windows PnP 与通信实测结果 |
+|---|---|---|---|---|
+| **实验 1：全通道同号复用** | `0x81 / 0x01` | `0x82 / 0x02` | `0x83 / 0x03` | `MI_00`、`MI_01` 均 **Error (`Code 10` / `0xC0000182 STATUS_DEVICE_CONFIGURATION_ERROR`)**；`MI_02` **OK** |
+| **实验 2：`MI_00` 恢复标准、仅改 `MI_01`** | `0x81 / 0x02` | `0x83 / 0x01` | `0x82 / 0x03` | `MI_00` 恢复 **OK**；`MI_01` 仍 **Error (`Code 10` / `0xC0000182`)**；`MI_02` **OK** |
+| **实验 3：GD32F350 等效架构（`MI_01` 虚 `0x04` 哑巴占位）** | `0x81 / 0x02` | `0x83 / 0x04`（仅描述符占位，固件注释 `cdc_uart_init`、不注册硬件 `EP4`） | `0x01 / 0x82` | **三接口全部 `Status=OK`**：`MI_00` D2XX 打开 `19E80DA` 发送 MPSSE `0xAA` 同步回包 `0xFA 0xAA` **PASS**；`MI_02` WinUSB 识别 `Pipe 0x01/0x82` 并发送 `DAP_Info(Product)` 返回 `XLink CMSIS-DAP v2` **PASS** |
+
+- **实测结论**：
+  1. Windows 官方 `ftdibus.sys` **硬编码校验端点号**（`MI_00 = 0x81/0x02`，`MI_01 = 0x83/0x04`），无法通过重排端点号把真 FT2232H 双通道压进 `EP1~EP3`。
+  2. **GD32F350 二合一最优解已跑通**：`FT2232H (PID=0x6010, bcdDevice=0x0700)` + `MI_00` JTAG (`0x81/0x02`) + `MI_01` 描述符占位 (`0x83/0x04`，不初始化硬件 `EP4`) + `MI_02` WinUSB DAPLink (`0x01/0x82`)，所有真实端点严格落在 `EP0~EP3` 且全程免驱。
+  3. 实测结束后已将 `XL19E80D` 刷回 `main` 基线固件并清理临时 worktree。

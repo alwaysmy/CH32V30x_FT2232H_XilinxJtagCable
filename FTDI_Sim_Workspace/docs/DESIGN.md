@@ -134,8 +134,15 @@ CH32V307 默认主频 144 MHz 且 `SetSysClockTo144_HSE()` 将 APB1 (PCLK1) 配�
 
 **FT2232H 模式下 `MI_02` 的三种接口选型对比**：
 1. **HID (`bInterfaceClass = 0x03`) — 最推荐**：Windows 原生免驱，无需 IAD、无需改 `bcdUSB`，且完全不受 Windows `HKLM\...\usbflags\040360100700\osvc` 注册表缓存污染，适合参数配置、模式切换、触发 IAP Bootloader 及诊断遥测。
-2. **WinUSB (MS OS 2.0 描述符)**：支持 Bulk 高吞吐，但需注意若主机曾插过原厂 `bcdDevice=0x0700` 的 FT2232H，Windows 注册表会缓存“无 MS OS 描述符”标记导致 WinUSB 不自动加载（需递增 `bcdDevice` 如 `0x0701` 绕过缓存，且 MS OS 2.0 Configuration Subset 索引为 0-based）。
+2. **WinUSB (MS OS 2.0 描述符)**：支持 Bulk 高吞吐，实测 `bcdUSB = 0x0210` + BOS/MS OS 2.0 仅定向 `MI_02` 时，**保留 `bcdDevice = 0x0700`** 即可在 Windows 10 原生免驱加载 WinUSB（无需改为 `0x0701`，避免影响 FTDI 驱动的芯片型号识别；仅当主机注册表被旧缓存污染时再清理 `usbflags` 或评估备选方案；注意 MS OS 2.0 Configuration Subset 索引为 0-based）。
 3. **CDC-ACM**：需额外占用 2 个连续接口（`MI_02` + `MI_03`），必须添加 IAD 并将设备描述符 `bDeviceClass/SubClass/Protocol` 设为 `0xEF / 0x02 / 0x01`。
+
+### 5.1 `ftdibus.sys` 端点号硬编码约束与 4 端点 MCU（如 GD32F350）架构结论（2026-12-20 实测）
+
+- **官方驱动硬编码端点号**：经 Windows 10 + 官方 `ftdibus.sys` 实机对照验证（详见证据见 `docs/TEST_REPORT.md` §17），`ftdibus.sys` 在 `StartDevice` 阶段严格校验端点地址——**`MI_00` 必须为 `0x81 / 0x02`，`MI_01` 必须为 `0x83 / 0x04`**。将任意通道改为同号复用或非标号（如 `0x81/0x01`、`0x82/0x02`、`0x83/0x01`）均会直接触发 `CM_PROB_FAILED_START (Code 10)` / `STATUS_DEVICE_CONFIGURATION_ERROR (0xC0000182)`；而 `MI_02` WinUSB 不受端点号限制。
+- **对 4 双向端点 MCU（如 GD32F350，仅有 `EP0~EP3`）的直接影响**：
+  - **FTDI JTAG + WinUSB DAPLink 二合一（可行，已实机验证）**：采用 `FT2232H (PID=0x6010, bcdDevice=0x0700, bcdUSB=0x0210)`，`MI_00` (JTAG) 用真实 `0x81/0x02`，`MI_02` (WinUSB DAPLink) 用真实 `0x01/0x82`（全部落在 `EP0~EP3`），`MI_01` 仅在描述符里填 `0x83/0x04` 哑巴占位、固件不注册硬件 `EP4`（且建议在 EEPROM 中关闭 Channel B 的 VCP 标志避免生成不可用 COM 口）。
+  - **FTDI JTAG + 串口（在 4 端点 MCU 上无法免驱共存）**：因 `MI_01` 缺硬件 `EP4 (0x04)` 无法跑真 FT2232H Ch B 串口；若改用 `FT232H + CDC-ACM` 会破坏官方 `ftdibus.inf` 免驱匹配；若在 `FT2232H` 后再挂 `MI_02/MI_03` CDC-ACM 则需 3 个额外端点，同样超出 `EP1~EP3` 容量。需要真 JTAG + 串口共存应选用 `>=5` 组端点的 MCU（如 CH32V305/V307）。
 
 ---
 
