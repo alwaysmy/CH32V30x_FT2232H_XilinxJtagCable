@@ -1,9 +1,14 @@
 # CH32V30x FT2232H/FT232H 仿真器测试报告
 
-> **测试日期**: 2026-12-19  
-> **被测硬件**: `PMODMaster_CH32V30x_20260405` (CH32V307RCT6, USB SN `2026040501`, EEPROM SN `012345A`/`012345B`, `PID_6010`, Ch B `COM9`)  
-> **目标开发板**: `HelloFPGA-7020` (`xc7z020clg484-2`, `PL IDCODE = 0x23727093`, `ARM DAP = 0x4BA00477`, 杜邦线飞线连接, 串口 `PA2 <-> PA3` 自环)  
-> **软件环境**: Microsoft Windows 10 专业版 (10.0.19045 / 22H2, 64 位) + 官方 FTDI D2XX/VCP 驱动 + Xilinx Vivado 2018.3 / 2023.1.1 + XSDB + Python 3 (`pyserial` / `ctypes` D2XX)
+> **测试周期**: 2026-12-19 ~ 2026-12-21（对应 **v1.2.0 ~ v1.8.0** 演进全记录）  
+> **主力硬件**: `PMODMaster_CH32V30x_20260405` (`CH32V307RCT6`, `XL1549C1W`) & `A7_CH32V305` (`CH32V305GBU6`, `XL19E80D`)  
+> **目标平台**: `HelloFPGA-7020` (`XC7Z020`)、`Artix-7` (`XC7A35T`)、`RP2040`、`GD32F350`、`STM32G031`、`AG32VF303`
+
+### 快速导航（按主题）
+- **JTAG / Vivado / OpenOCD / 串口基线**：§1 总览 · §2 36 MHz JTAG 基准 · §3 Vivado/ILA/VIO/XSDB · §4 6 Mbps 串口 10 分钟打流 · §5 Efinity 静态审计 · §10 A7 CH32V305 适配 · §20.4 OpenOCD 0.12.0 `ftdi` 30 MHz PASS
+- **USB 复合接口、Bootloader 与多端型架构**：§6 USB FS 回退与 `MI_02` 复合接口 · §7–§8 WinUSB Bootloader V2.1.0 & `XLinkStudio` · §11 烧录排查 · §16 资源优化 · §17 4 端点 MCU (`GD32F350`) 端点约束 · §20.3 `FT232H` 单通道回归
+- **CMSIS-DAP v2.1 2 MB/s+ 加速与三路并发**：§9 Bit-Bang 基线 · §12 三路并发收口 · §13 SPI2 双线加速 · §14 8 深度 USB HS 流水线 · §15 无 `fence.i` 突破 2.03 MB/s & 超频物理极限
+- **多芯片 SWD 实测与商业 DAPLink 对照**：§18 AG32VF303 兼容修复 · §19 STM32G031 36 MHz & 四芯片对照 · §20.1 `XL1549C1W` USB 现场取证 · §20.2 商业 `Air32 MINI DAPLink` 对照 · §20.5 AG32VF303 200 MHz PLL `9.0 MHz` 极限实测
 
 ---
 

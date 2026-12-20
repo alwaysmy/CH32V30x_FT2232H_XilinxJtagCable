@@ -67,3 +67,7 @@ dotnet build tools/XLinkStudio/XLinkStudio.csproj -c Release
 - 测试计划与验收矩阵：[`FTDI_Sim_Workspace/docs/TEST_PLAN.md`](./FTDI_Sim_Workspace/docs/TEST_PLAN.md)
 - 硬件实测与性能基准报告：[`FTDI_Sim_Workspace/docs/TEST_REPORT.md`](./FTDI_Sim_Workspace/docs/TEST_REPORT.md)
 - 版本更新日志：[`FTDI_Sim_Workspace/CHANGELOG.md`](./FTDI_Sim_Workspace/CHANGELOG.md)
+
+## 许可证 (License)
+
+本项目采用 **MIT + NO CLAUDE License (`MITNC-1.0` / `LicenseRef-MITNC-1.0`)**，详见 [`LICENSE`](./LICENSE)。
