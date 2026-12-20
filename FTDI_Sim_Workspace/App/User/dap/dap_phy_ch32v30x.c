@@ -492,18 +492,22 @@ uint8_t dap_phy_swj_pins(uint8_t pin_out, uint8_t pin_sel, uint32_t wait_us)
 void dap_phy_swj_sequence(uint32_t bit_count, const uint8_t *data)
 {
 #if defined(SWD_SPI_DUAL_WIRE) && (SWD_SPI_DUAL_WIRE == 1)
-    if (s_use_spi && bit_count >= 8U) {
+    if (s_connected && s_use_spi && bit_count >= 8U) {
         if ((SWD_CLK_PORT->OUTDR & SWD_CLK_PIN) == 0U) {
             swdio_clr();
             swclk_set();
         }
         swd_pins_spi_tx();
         while (bit_count >= 8U) {
+#if defined(SWD_SPI_BURST_FAST) && (SWD_SPI_BURST_FAST == 1)
             if (s_spi_fast_burst) {
                 swd_spi_tx_u8_fast(*data++);
             } else {
                 swd_spi_tx_u8(*data++);
             }
+#else
+            swd_spi_tx_u8(*data++);
+#endif
             bit_count -= 8U;
         }
         swdio_set();
@@ -562,7 +566,7 @@ SWD_HOT_O2 uint8_t dap_phy_swd_transfer(uint8_t request, uint32_t *data)
     parity = ((request >> 0) + (request >> 1) + (request >> 2) + (request >> 3)) & 1U;
 
 #if defined(SWD_SPI_DUAL_WIRE) && (SWD_SPI_DUAL_WIRE == 1)
-    if (s_use_spi) {
+    if (s_connected && s_use_spi) {
         /* Ensure PB13 ODR=1 (SPI Mode 3 idle HIGH) before switching to AF_PP so a prior
          * dap_phy_swj_pins(SWCLK=0) cannot emit a spurious rising edge with SWDIO=1. */
         if ((SWD_CLK_PORT->OUTDR & SWD_CLK_PIN) == 0U) {
@@ -916,8 +920,13 @@ SWD_HOT_O2 uint8_t dap_phy_swd_read_block(uint8_t request, uint8_t *dst_le, uint
     uint16_t done = 0U;
     uint8_t ack = SWD_ACK_OK;
 
+    if (count == 0U) {
+        *done_count = 0U;
+        return SWD_ACK_OK;
+    }
+
 #if defined(SWD_SPI_DUAL_WIRE) && (SWD_SPI_DUAL_WIRE == 1) && defined(SWD_SPI_BURST_FAST) && (SWD_SPI_BURST_FAST == 1)
-    if (s_use_spi && s_spi_fast_burst && (s_delay_loops == 0U) &&
+    if (s_connected && s_use_spi && s_spi_fast_burst && (s_delay_loops == 0U) &&
         (s_turnaround == 1U) && (s_idle_cycles == 0U)) {
         if ((SWD_CLK_PORT->OUTDR & SWD_CLK_PIN) == 0U) {
             swdio_clr();
@@ -943,8 +952,9 @@ SWD_HOT_O2 uint8_t dap_phy_swd_read_block(uint8_t request, uint8_t *dst_le, uint
             }
         }
 
-        /* Software-pipelined block read: overlap previous word's parity check and 32-bit
-         * store inside the next word's 8-bit SPI2 request shift window (~32 free cycles). */
+        /* Software-pipelined block read: validate previous word's parity before issuing
+         * the next request (so parity errors never trigger an extra AP/DP read), and
+         * overlap the 32-bit bytewise store inside the next 8-bit SPI2 shift window. */
         GPIO_TypeDef *gpiob = GPIOB;
         SPI_TypeDef  *spi   = SWD_SPI_PERIPH;
         const uint32_t clk  = SWD_CLK_PIN;
@@ -953,6 +963,12 @@ SWD_HOT_O2 uint8_t dap_phy_swd_read_block(uint8_t request, uint8_t *dst_le, uint
         uint32_t prev_rp    = 0U;
 
         for (uint16_t i = 0U; i < count; i++) {
+            if (has_prev) {
+                if (__builtin_expect((swd_parity32(prev_val) ^ ((prev_rp >> 14) & 1U)) != 0U, 0)) {
+                    ack = 0x08U;
+                    goto read_done;
+                }
+            }
             uint8_t rb = (is_ap && ((uint16_t)(i + 1U) == count)) ? rdbuff_byte : req_byte;
             uint32_t retry = retry_limit;
             for (;;) {
@@ -961,15 +977,6 @@ SWD_HOT_O2 uint8_t dap_phy_swd_read_block(uint8_t request, uint8_t *dst_le, uint
 
                 if (has_prev) {
                     has_prev = 0U;
-                    if (__builtin_expect((swd_parity32(prev_val) ^ ((prev_rp >> 14) & 1U)) != 0U, 0)) {
-                        while ((spi->STATR & SPI_I2S_FLAG_RXNE) == 0U) {}
-                        (void)spi->DATAR;
-                        while (spi->STATR & SPI_I2S_FLAG_BSY) {}
-                        gpiob->CFGHR = cfghr_gpio_rx;
-                        swd_spi_fast_error_cleanup(0x07U, 0U, cfghr_gpio_tx);
-                        ack = 0x08U;
-                        goto read_done;
-                    }
                     dst_le[0] = (uint8_t)(prev_val & 0xFFU);
                     dst_le[1] = (uint8_t)((prev_val >> 8) & 0xFFU);
                     dst_le[2] = (uint8_t)((prev_val >> 16) & 0xFFU);
@@ -1069,7 +1076,7 @@ SWD_HOT_O2 uint8_t dap_phy_swd_write_block(uint8_t request, const uint8_t *src_l
     uint8_t ack = SWD_ACK_OK;
 
 #if defined(SWD_SPI_DUAL_WIRE) && (SWD_SPI_DUAL_WIRE == 1) && defined(SWD_SPI_BURST_FAST) && (SWD_SPI_BURST_FAST == 1)
-    if (s_use_spi && s_spi_fast_burst && (s_delay_loops == 0U) &&
+    if (s_connected && s_use_spi && s_spi_fast_burst && (s_delay_loops == 0U) &&
         (s_turnaround == 1U) && (s_idle_cycles == 0U)) {
         if ((SWD_CLK_PORT->OUTDR & SWD_CLK_PIN) == 0U) {
             swdio_clr();

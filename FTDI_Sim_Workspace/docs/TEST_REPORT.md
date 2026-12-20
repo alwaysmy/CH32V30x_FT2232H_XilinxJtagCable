@@ -266,9 +266,9 @@
 在推送 `main` 基线（`5cdca1b`）后，新建分支 `feat/swd-spi2-turbo-2m` 对 `SPI2` SWD 热路径做反汇编级深度剖析与三轮微架构优化（Turbo V1–V3），并引入 **OpenOCD 0.12.0+dev** 与原生 **Windows 异步 Overlapped WinUSB**（`FILE_FLAG_OVERLAPPED` + `QD=1/4/8` 并发异步 I/O）宿主实测。
 
 ### 15.1 反汇编定位的 5 项关键微架构瓶颈与优化项
-1. **消除 `NVIC_DisableIRQ/EnableIRQ` 内联的 `fence.i` 指令**：WCH SDK 默认中断开关宏携带 `fence.i`，每字触发 2 次 QingKe V4F I-Cache 冲刷并迫使编译器重载 `SPI2` 基址 6 次；改为直接写 `PFIC->IRER` / `PFIC->IENR`，零 `fence.i` 开销。
+1. **消除 `NVIC_DisableIRQ` 内联的 `fence.i` 指令**：WCH SDK 的 `NVIC_DisableIRQ` 携带 `fence.i`（`NVIC_EnableIRQ` 不带），每次调用都会触发 QingKe V4F I-Cache 冲刷并迫使编译器重载 `SPI2` 基址；高频热路径改为直接写 `PFIC->IRER` / `PFIC->IENR`，零 `fence.i` 开销。
 2. **全内联热路径 + 寄存器常驻 `GPIOB->CFGHR` 掩码 + 内联 7 指令奇偶校验**：消除每字 `__riscv_save_0`/`restore_0` 栈帧、`__paritysi2` libgcc 调用与 4 次 `CFGHR` APB2 读-改-写（改为预计算 4 个掩码常量单周期 `sw`）；将冷门错误清理拆为 `__attribute__((noinline))` 保护热循环指令局部性。
-3. **软件流水线隐藏 32 周期 `Req(8)` 移位空窗（Turbo V3）**：在启动下一字 8-bit `SPI2` 请求移位后，利用硬件移位的 ~32 CPU 周期空窗并发完成上一字的 `swd_parity32()` 与 32-bit 写回（读块），或当前字的 32-bit 组装、奇偶校验与 `par_bshr` 预计算（写块）。
+3. **软件流水线隐藏 32 周期 `Req(8)` 移位空窗（Turbo V3）**：读块在发下一字请求前先完成上一字的 7 指令内联奇偶校验（确保校验失败时绝不额外触发 AP/DP 访问），启动下一字 8-bit `SPI2` 请求移位后利用 ~32 CPU 周期空窗并发完成上一字 32-bit 写回（写块则并发完成当前字 32-bit 组装、奇偶校验与 `par_bshr` 预计算）。
 4. **`DAP_SWJ_Sequence` 硬件 `SPI2` 加速 + `dap_transport_poll()` 批量排空（每次最多 4 包）**：在保持 JTAG/UART 低延迟的同时消除主循环单包让出导致的 USB HS 队列抖动。
 5. **实测避坑（工程经验沉淀）**：
    - **QingKe V4F 非对齐 `lw` 触发 HardFault**：`DAP_TransferBlock` 写命令的数据负载起始于 `req + 5`（1 字节对齐），直接强转 `*(const uint32_t *)src_le` 会在 CH32V307 上触发 `Load address misaligned` 异常导致 USB 掉线；改为字节组装（完全隐藏在 `Req(8)` 32 周期移位窗口内，零额外耗时）。
@@ -289,4 +289,16 @@
   - `MI_01` UART（`COM14`，1 Mbps 外部回环）：**PASS 20/20 x 2 KB**（`40,960/40,960 B`）。
   - `MI_02` SPI2-SWD（`XL1549C1W`，36 MHz 实连 Cortex-M4）：**PASS 20/20 x 16 KB**（**`728.9 KB/s`**，较优化前并发速率再提升 `+7.6%`）。
   - 同步验证 `SWD_SPI_DUAL_WIRE=OFF` 零告警编译通过（`text 29,668 B`），开发板已恢复并烧录标称 `144 MHz` 固件。
-- **审查状态备注**：本轮对 `main` (`5cdca1b`) 尝试调用 GPT Codex Medium 独立审查时返回账号周期额度上限（次日 08:04 恢复），待额度恢复后可补跑一轮。
+- **审查状态备注**：本轮对 `main` (`5cdca1b`) 尝试调用 GPT Codex Medium 独立审查时返回账号周期额度上限（次日 08:04 恢复）；随后在 `feat/swd-spi2-turbo-2m` 上完成 **DeepSeek V4.1 Flash** + **GPT Low (`codex-astra-6.3-low`)** 双模型独立审查与闭环。
+
+### 15.3 DeepSeek V4.1 Flash + GPT Low 双模型代码审查闭环与合入前回归（2026-12-20）
+- **DeepSeek V4.1 Flash 审查闭环**：
+  - 修复 `dap_phy_swj_sequence` 等 4 处 SPI2 入口缺失 `s_connected` 保护（防止未 `DAP_Connect` 或 `Disconnect`/USB Reset 后操作已关闭的 `SPI2` 导致超时或死等 `RXNE`），同步补齐 `SWD_SPI_BURST_FAST=0` 条件编译保护。
+  - 修复 `dap_phy_swd_read_block` 流水线 `has_prev` parity error 分支先发下一字请求再清理的问题：将 7 指令 `swd_parity32` 校验前置到 `SPI2->DATAR = rb` 之前，确保校验失败零额外 AP/DP 访问。
+- **GPT Low (`codex-astra-6.3-low`) 审查闭环（P0 × 0，P1 × 2，P2 × 2 全部修复）**：
+  - **P1**：`dap_transport_poll` 立即让出条件补齐 `0x7E`（`ID_DAP_QueueCommands`），与 `0x09 / 0x10 / 0x7F` 一致防连续阻塞逼近 12.8 s IWDG。
+  - **P1**：新增 `s_session_gen` 会话代际校验并在 `dap_transport_init()` 保留 `s_reset_pending`，消除 USB Reset 后快速 `CONFIGURED` 重枚举导致的跨会话队列/响应竞态与 `dap_phy_deinit()` 跳过风险。
+  - **P2**：`dap_phy_swd_read_block` 入口增加 `count == 0` 快速返回；同步修正 `docs/DESIGN.md` 与 `docs/TEST_REPORT.md` 中 `NVIC_DisableIRQ` `fence.i` 及读块流水线描述。
+- **合入前双模式编译与实板吞吐回归（PMODMaster `XL1549C1W`，标称 `144 MHz / 36 MHz SWCLK`）**：
+  - `SWD_SPI_DUAL_WIRE=ON` 零告警编译通过（`text 35,164 B`）；`SWD_SPI_DUAL_WIRE=OFF` 零告警编译通过（`text 29,768 B`）。
+  - 烧录后异步 Overlapped WinUSB（255.9 KiB，`DPIDR = 0x2BA01477`）：`QD=4` **读 `1.877 MB/s` / 写 `2.024 MB/s`**，`QD=8` **读 `1.856 MB/s` / 写 `2.028 MB/s`**（写速率无损，读仅微降 ~2.3% 换取严格零 AP 误读正确性）。

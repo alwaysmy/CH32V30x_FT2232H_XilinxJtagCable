@@ -2,7 +2,7 @@
 
 基于 **WCH CH32V305 / CH32V307** 内置 USB 2.0 High-Speed (480 Mbps) PHY 与 CherryUSB 实现的免外部 FTDI 芯片仿真方案，直接兼容官方 Windows/Linux FTDI D2XX/VCP 驱动、**Xilinx Vivado (2018.3 / 2023.1)**、**Vitis/XSDB** 及 **OpenOCD**。
 
-> **当前主线工程目录**：[`FTDI_Sim_Workspace/`](./FTDI_Sim_Workspace/)（当前版本 **v1.5.0**）
+> **当前主线工程目录**：[`FTDI_Sim_Workspace/`](./FTDI_Sim_Workspace/)（当前版本 **v1.7.0**）
 
 ## 核心特性
 
@@ -15,7 +15,7 @@
 - **USB 双速回退 & 复合扩展接口 (`MI_02`)**：
   - 完整支持 USB High-Speed (480 Mbps, 512 B MPS) 与 Full-Speed (12 Mbps, 64 B MPS) 动态回退。
   - 支持通过 `FTDI_EXTRA_INTF=HID|WINUSB` 在 `MI_02` 追加免驱自定义 HID (CMSIS-DAP v1) 或 WinUSB (MS OS 2.0 / CMSIS-DAP v2) 接口，与 FTDI 双通道零冲突共存。
-  - 已在 `App/User/board_cfg.h` 预留 **CMSIS-DAP SWD-on-SPI2** 硬件加速引脚（`PB13=SWCLK`, `PB15=SWDIO`, `PB14=SWDIO_IN`, `PB12=SWD_nRST`）。
+  - **原生三层 CMSIS-DAP v2.1 (`SPI2` 双线硬件加速 + 8 深度 USB HS 流水线)**：`PB13=SWCLK`、`PB15=SWDIO`（经 330~470 Ω 串阻接目标 `SWDIO`）、`PB14=SWDIO_IN`、`PB12=SWD_nRST`；标称 `144 MHz / 36 MHz SWCLK` 异步 Overlapped WinUSB 实测 **读 `1.88 MB/s` / 写 `2.03 MB/s`**（`168 MHz / 42 MHz` 下达 **读 `2.24 MB/s` / 写 `2.16 MB/s`**），支持与 30 MHz JTAG 和 1 Mbps UART 三路并发零误码。
 - **Bootloader V2.1.0 免驱 WinUSB IAP + 双重防变砖护卫**：
   - 采用全新 PID **`4348:55E1`** 与 MS OS 1.0 WCID 自动绑定 Windows 原生 `WINUSB.SYS`（彻底告别 CH375 驱动与旧版 `WCHIAPToolCLI.exe`）。
   - 内置 12.8 s IWDG 看门狗（装甲 A）与 `BKP_DR1/DR2` 一次性试启动 + 3 次崩溃自动回退（装甲 B），刷写中断或坏固件永不变砖。

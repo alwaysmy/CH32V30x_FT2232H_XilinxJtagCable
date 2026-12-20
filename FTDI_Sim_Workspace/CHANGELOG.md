@@ -1,6 +1,25 @@
 # Changelog
 
-All notable changes to `FTDI_Sim_Workspace` (CH32V30x FT2232H/FT232H USB-JTAG & UART Emulator) are documented in this file.
+All notable changes to `FTDI_Sim_Workspace` (CH32V30x FT2232H/FT232H USB-JTAG, UART & CMSIS-DAP v2 Emulator) are documented in this file.
+
+## [v1.7.0] - 2026-12-20
+
+### Added & Optimized
+- **原生三层 CMSIS-DAP v2.1 (`MI_02` WinUSB, `EP5 0x85/0x05`) 与硬件 `SPI2` 双线加速** (`App/User/dap/`, `App/User/board_cfg.h`):
+  - 完成 `dap_transport_usb.c`（8 深度 USB HS 非阻塞环形队列 + 单轮最多 4 包排空）、`dap_core.c`（平台无关 CMSIS-DAP v2.1 协议栈）与 `dap_phy_ch32v30x.c`（CH32V30x 物理层）三层解耦；全部编译开关集中在 `App/User/board_cfg.h`（`SWD_SPI_DUAL_WIRE`、`DAP_PACKET_COUNT=8`、`SWD_SPI_BURST_FAST=1`）。
+  - **微架构调优突破 2.0 MB/s+**：高频 32-bit 突发采用直写 `PFIC->IRER/IENR` 轻量屏蔽（消除 `NVIC_DisableIRQ` 内联 `fence.i` 引起的 I-Cache 冲刷）、全内联热路径与寄存器常驻 `GPIOB->CFGHR` 掩码、7 指令内联 `swd_parity32`、`DAP_TransferBlock` 读/写软件流水线（在 8-bit `Req` 移位窗内重叠写回/字节组装与奇偶计算），以及 `DAP_SWJ_Sequence` 硬件 `SPI2` 加速。
+  - **实测性能（PMODMaster `XL1549C1W` -> Cortex-M4）**：标称 `144 MHz / 36 MHz SWCLK` 下 OpenOCD 64 KB Flash 读达 **1,545.0 KiB/s**（+23.4%），异步 Overlapped WinUSB 实测 **读 `1.88 MB/s` / 写 `2.03 MB/s`**；`OC_TEST_MHZ=168 / 42 MHz` 下达 **读 `2.24 MB/s` / 写 `2.16 MB/s`**；真实外部 30 MHz JTAG (`SPI1+DMA1`) + 1 Mbps UART + 36 MHz SPI2-SWD 三路并发 0 误码通过。
+
+### Fixed (DeepSeek V4.1 Flash + GPT Low 双模型独立审计闭环)
+- **`App/User/dap/dap_phy_ch32v30x.c`**:
+  - 四个 SPI2 入口（`dap_phy_swj_sequence`、`dap_phy_swd_transfer`、`read_block`、`write_block`）补齐 `s_connected` 状态保护与 `SWD_SPI_BURST_FAST=0` 条件编译保护，防止未连接或 USB Reset/Disconnect 后访问已禁用的 `SPI2`。
+  - `dap_phy_swd_read_block()` 改为发送下一请求前先校验上一字 parity（校验失败不再触发额外 AP/DP 访问），并增加 `count == 0` 入口快速返回。
+- **`App/User/dap/dap_transport_usb.c`**:
+  - 4 包排空循环遇到长阻塞命令（`0x09 Delay` / `0x10 SWJ_Pins` / `0x7E QueueCommands` / `0x7F ExecuteCommands`）后立即让出主循环，防止连续等待叠加逼近 12.8 s IWDG。
+  - 新增 `s_session_gen` 会话代际校验并在 `dap_transport_init()` 中保留未执行的 `s_reset_pending`，消除 USB Reset 后快速重枚举的跨会话竞态。
+
+### Updated
+- 同步更新 `README.md`、`docs/DESIGN.md`（第 9 节）与 `docs/TEST_REPORT.md`（第 14–15 节）。
 
 ## [v1.5.0] - 2026-12-19
 

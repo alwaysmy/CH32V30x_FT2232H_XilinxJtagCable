@@ -1,9 +1,9 @@
-# CH32V30x FT2232H / FT232H USB-JTAG & UART 仿真器 (`FTDI_Sim_Workspace`)
+# CH32V30x FT2232H / FT232H USB-JTAG、UART & CMSIS-DAP v2 仿真器 (`XLink` / `FTDI_Sim_Workspace`)
 
-基于 CH32V305 / CH32V307 内部 USBHS PHY 与 CherryUSB 实现的高速 FT2232H/FT232H 仿真固件：
+基于 CH32V305 / CH32V307 内部 USBHS PHY 与 CherryUSB 实现的高速三合一调试仿真固件（FT2232H + CMSIS-DAP v2.1 复合设备）：
 - **Channel A (`MI_00`)**：Xilinx / Digilent 兼容 JTAG MPSSE，硬件 SPI1+DMA 加速最高 **36 MHz TCK**（4.05 MB Zynq-7020 `.bit` 烧录实测 **1.101 s / ~29.40 Mbps**）。
 - **Channel B (`MI_01`)**：USART2 双向 DMA 串口，实测 **6 Mbps 连续 10 分钟（357.29 MB）0 误码**。
-- **可选扩展接口 (`MI_02`)**：支持免驱共存自定义 **HID (CMSIS-DAP v1)** 或 **WinUSB (MS OS 2.0 / CMSIS-DAP v2)** 接口。
+- **Channel C (`MI_02`)**：Windows 10/11 免驱 **WinUSB (MS OS 2.0) 原生 CMSIS-DAP v2.1**，采用 **SPI2 双线硬件加速 + 8 深度 USB HS 流水线 + 无 `fence.i` 软件流水线**，标称 `144 MHz / 36 MHz SWCLK` 异步 Overlapped WinUSB 实测 **读 `1.88 MB/s` / 写 `2.03 MB/s`**（`OC_TEST_MHZ=168 / 42 MHz` 下达 **读 `2.24 MB/s` / 写 `2.16 MB/s`**），支持与 30 MHz JTAG 和 1 Mbps UART **三路并发零误码运行**；亦可选 `HID` (CMSIS-DAP v1) 或关闭。
 
 ## 快速构建与烧录
 
@@ -44,6 +44,9 @@ cmake --build App/build -j 8
 | `BOOTLOADER_BTN_ENABLE` | `App/build_options.cmake` & `Bootloader/build_options.cmake` | `OFF` / `ON` | `OFF` | 是否启用物理 Bootloader 触发按键（默认 `PA8`，生产默认关闭，推荐使用免驱上位机软触发） |
 | `TARGET_NRST_ENABLE` | `App/build_options.cmake` | `OFF` / `ON` | `OFF` | 启用目标板硬件复位输出 `nRST`（默认 `PB0`，映射至 MPSSE `ADBUS4`，可在 `App/User/board_cfg.h` 修改引脚） |
 | `TARGET_VREF_ENABLE` | `App/build_options.cmake` | `OFF` / `ON` | `OFF` | 启用目标板供电状态监测 `VREF_DET`（默认 `PB1`，映射至 MPSSE `ADBUS7`，可在 `App/User/board_cfg.h` 修改引脚） |
+| `SWD_SPI_DUAL_WIRE` | `App/User/board_cfg.h` / CMake `-D` | `0` / `1` | `1`（或 `board_cfg.h` 配置） | `1` 启用 `SPI2` 双线硬件 SWD 加速（`PB15 --[330~470Ω]--> SWDIO <-- PB14` + `PB13=SCK`）；`0` 退回单线 `PB14` GPIO Bit-Bang |
+| `DAP_PACKET_COUNT` | `App/User/board_cfg.h` / CMake `-D` | 2 的幂（`1..8`） | `8` | CMSIS-DAP v2 USB HS 非阻塞 RX/TX 流水队列深度（`8 × 512 B` 双向共 `8 KB` SRAM） |
+| `SWD_SPI_BURST_FAST` | `App/User/board_cfg.h` / CMake `-D` | `0` / `1` | `1` | `>= 9 MHz` 开启无 `fence.i` 2 字节无缝 32-bit `SPI2` 突发与 `TransferBlock` 软件流水线（标称 144 MHz 突破 **2.0 MB/s**） |
 
 ### 独立固件升级与引脚配置上位机 (`tools/FTLinkStudio/`)
 
@@ -65,13 +68,13 @@ $exe = ".\tools\FTLinkStudio\bin\Release\net9.0-windows\FTLinkStudio.exe"
 & $exe --flash App/build/CH32V30x_JtagCable.hex | Out-Host
 ```
 
-### 扩展 MPSSE GPIO 与 CMSIS-DAP SWD (SPI2) 预留引脚
+### 扩展 MPSSE GPIO 与 CMSIS-DAP v2.1 SWD (SPI2 双线加速) 引脚
 
-- **Channel A 12 路扩展 MPSSE GPIO (`ADBUS4~7` via `0x80/0x81`, `ACBUS0~7` via `0x82/0x83`)**：全部通过 `App/User/board_cfg.h` 中的 `MPSSE_ADBUS4..7_*` / `MPSSE_ACBUS0..7_*` 宏独立开关与映射（默认关闭并回退影子寄存器 + Vivado 兼容掩码；可用 `FTLinkStudio` 图形化配置）。
-- **预留 CMSIS-DAP SWD (硬件 SPI2 加速，与 SPI1 JTAG `PA4~7` & USART2 `PA2~3` 零冲突)**：
+- **Channel A 12 路扩展 MPSSE GPIO (`ADBUS4~7` via `0x80/0x81`, `ACBUS0~7` via `0x82/0x83`)**：全部通过 `App/User/board_cfg.h` 中的 `MPSSE_ADBUS4..7_*` / `MPSSE_ACBUS0..7_*` 宏独立开关与映射（默认关闭并回退影子寄存器 + Vivado 兼容掩码；可用 `XLinkStudio` 图形化配置）。
+- **CMSIS-DAP v2.1 SWD（硬件 SPI2 双线加速，与 SPI1 JTAG `PA4~7` & USART2 `PA2~3` 零冲突）**：
   - `SWCLK` -> `PB13` (`SPI2_SCK`)
-  - `SWDIO` -> `PB15` (`SPI2_MOSI`)
-  - `SWDIO_IN` -> `PB14` (`SPI2_MISO`，可选串接 470Ω 实现双线零切换高速 SWD)
+  - `SWDIO` -> `PB15` (`SPI2_MOSI`，经 `330 Ω ~ 470 Ω` 串阻接目标 `SWDIO`)
+  - `SWDIO_IN` -> `PB14` (`SPI2_MISO`，直连目标 `SWDIO`；`SWD_SPI_DUAL_WIRE=0` 时单线 Bit-Bang 复用此脚)
   - `SWD_nRST` -> `PB12`（开漏目标复位）
 
 **常用 `-D` 覆盖示例**：

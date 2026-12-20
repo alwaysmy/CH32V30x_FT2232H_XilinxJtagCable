@@ -188,8 +188,8 @@ CH32V307 默认主频 144 MHz 且 `SetSysClockTo144_HSE()` 将 APB1 (PCLK1) 配�
 
 
 ### 9.3 v1.7 微架构极限优化经验 (`feat/swd-spi2-turbo-2m`, 标称 `144 MHz` 突破 `2.0 MB/s`)
-1. **无 `fence.i` 轻量化中断屏蔽**：WCH RISC-V SDK 的 `NVIC_DisableIRQ/EnableIRQ` 附带 `fence.i` 会清空 QingKe V4F I-Cache；高频热路径改为直写 `PFIC->IRER/IENR`，单字节省数十周期。
-2. **软件流水线隐藏 8-bit `Req` 移位空窗**：在 `dap_phy_swd_read_block()`/`write_block()` 中，写 `SPI2->DATAR = req_byte` 后不立即空等 `RXNE`，而是利用 32 周期移位窗口并行执行上一字的 7 指令内联奇偶校验与写回（或当前字的字节组装与奇偶 `BSHR` 预计算）。
+1. **无 `fence.i` 轻量化中断屏蔽**：WCH RISC-V SDK 的 `NVIC_DisableIRQ` 附带 `fence.i` 会清空 QingKe V4F I-Cache（`NVIC_EnableIRQ` 不带）；高频热路径改为直写 `PFIC->IRER/IENR`，单字节省数十周期。
+2. **软件流水线隐藏 8-bit `Req` 移位空窗**：在 `dap_phy_swd_read_block()`/`write_block()` 中，读块在发下一字请求前先完成上一字的 7 指令内联奇偶校验（确保校验失败时绝不额外发出 AP/DP 请求），写 `SPI2->DATAR = req_byte` 后利用 32 周期移位窗口并行执行上一字写回（或写块当前字的字节组装与奇偶 `BSHR` 预计算）。
 3. **CH32V307 硬件约束沉淀**：
    - `DAP_TransferBlock` 写数据偏移为 `req + 5`（非 4 字节对齐），QingKe V4F 禁止非对齐 `lw`，必须保持字节组装读取。
    - `SPI2` Master Mode 3 切回 GPIO 模式前必须轮询 `BSY == 0`（仅 `RXNE == 1` 不足以保证末位 SCK 释放完成）。

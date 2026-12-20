@@ -25,6 +25,7 @@ static volatile uint32_t s_tx_tail        = 0U;
 static volatile uint8_t  s_tx_busy        = 0U;
 
 static volatile uint8_t  s_reset_pending  = 0U;
+static volatile uint32_t s_session_gen    = 0U;
 static volatile uint16_t s_packet_size    = DAP_MAX_PACKET_SIZE;
 
 void dap_transport_init(uint16_t packet_size, const char *serial_str)
@@ -34,13 +35,14 @@ void dap_transport_init(uint16_t packet_size, const char *serial_str)
                     ? packet_size : DAP_MAX_PACKET_SIZE;
     dap_core_set_packet_size(s_packet_size);
     dap_core_set_serial(serial_str);
+    s_session_gen++;
     s_rx_head       = 0U;
     s_rx_tail       = 0U;
     s_rx_armed      = 0U;
     s_tx_head       = 0U;
     s_tx_tail       = 0U;
     s_tx_busy       = 0U;
-    s_reset_pending = 0U;
+    /* Preserve s_reset_pending if an earlier USB Reset ISR deferred dap_phy_deinit(). */
 }
 
 void dap_transport_start_rx(uint8_t busid, uint8_t out_ep)
@@ -54,6 +56,7 @@ void dap_transport_reset(void)
     /* Defer dap_core_reset() / dap_phy_deinit() to main-loop dap_transport_poll()
      * so USB HS Reset ISR never disables SPI2 or races GPIOB->CFGHR mid-transfer. */
     s_reset_pending = 1U;
+    s_session_gen++;
     s_rx_head       = 0U;
     s_rx_tail       = 0U;
     s_rx_armed      = 0U;
@@ -112,13 +115,15 @@ void dap_transport_poll(uint8_t busid, uint8_t in_ep, uint8_t out_ep)
      * throughput while still yielding regularly to JTAG/UART in the main loop. */
     uint32_t budget = 4U;
     while (budget-- && (s_rx_head != s_rx_tail) && ((s_tx_head - s_tx_tail) < DAP_PACKET_COUNT)) {
+        uint32_t gen      = s_session_gen;
         uint32_t rx_slot  = s_rx_tail & DAP_RING_MASK;
         uint32_t req_len  = s_rx_len[rx_slot];
+        uint8_t  req_cmd  = (req_len > 0U) ? s_rx_buf[rx_slot][0] : 0U;
         uint32_t tx_slot  = s_tx_head & DAP_RING_MASK;
         uint32_t resp_len = dap_core_execute(s_rx_buf[rx_slot], req_len, s_tx_buf[tx_slot], s_packet_size);
 
         NVIC_DisableIRQ(USBHS_IRQn);
-        if (s_reset_pending) {
+        if (s_reset_pending || (s_session_gen != gen)) {
             NVIC_EnableIRQ(USBHS_IRQn);
             break;
         }
@@ -139,5 +144,11 @@ void dap_transport_poll(uint8_t busid, uint8_t in_ep, uint8_t out_ep)
             }
         }
         NVIC_EnableIRQ(USBHS_IRQn);
+
+        /* Yield immediately after potentially long blocking commands (Delay / SWJ_Pins /
+         * QueueCommands / ExecuteCommands) so waits cannot stack near the 12.8s IWDG limit. */
+        if (req_cmd == 0x09U || req_cmd == 0x10U || req_cmd == 0x7EU || req_cmd == 0x7FU) {
+            break;
+        }
     }
 }
