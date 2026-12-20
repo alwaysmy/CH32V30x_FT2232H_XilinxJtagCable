@@ -464,3 +464,11 @@
   - 使用底层 `DAP_Transfer` 在同一 AG32VF303（10 MHz HSI）上扫描 `freq × idle_cycles`：`4 MHz` 与 `8 MHz` 在 `idle >= 4` 时 **PASS**，**`15 MHz` 在 `idle >= 16` 时 PASS**；而 `idle` 不足时返回 `0x08`（读奇偶校验错，OpenOCD 报 `JUNK`）。
   - **结论**：物理 SWD 链路本身可跑至 15 MHz，受限点在于 **AG32VF303 处于 10 MHz HSI 时，其定制 AHB3-AP 写后约需 ~1 µs 的内部跨时钟域建立时间，且不回标准 `SWD_ACK_WAIT`**。在默认 `idle >= 2` 写保护下，10 MHz HSI 目标稳定上限为 **`1.0 MHz`**（Bit-Bang `1000 kHz` 实测 `~1.0 MHz` 略快于 SPI2 `1000 kHz` 向下取整的 `562.5 kHz`）；若目标固件启用 PLL 拉高系统主频（如 100–248 MHz），建立时间按比例缩短，SWD 速率可相应提高。同时保持 `idle >= 2` 不拖累 GD32F350 / RP2040 的 36–48 MHz 高速吞吐。
 - **MCU 区与 FPGA 逻辑区双区下载确认**：AG32VF303 的 MCU 固件与 `AGRV2K` FPGA 逻辑比特流共用 `agrv2k.FLASH`（`0x80000000`）与 `agrv` OpenOCD 驱动；已在 MCU 空扇区（`0x80010000`，16/64 KiB）与 FPGA 逻辑空扇区（`0x80038000`，16 KiB）分别实测 `flash write_image erase` + `verify_image` + 擦除还原，原板 `check_logic` 复验 PASS。实测完毕后 `XL1549C1W` 已恢复刷入 `SWD_SPI_DUAL_WIRE=ON` 生产固件。
+
+### 18.3 复现脚本与工具链记录
+- **测试脚本**：`scripts/ag32/test_ag32vf303_swd.py`（支持 `--mode all | info | idle-matrix | sweep | flash`，非破坏性空扇区保护 + 自动清理临时文件）。
+- **外部工具链**：AGM 官方 `tool-agrv_openocd`（`0.12.0+dev-03773-g369a19078`）+ `tool-agrv_logic/pio/agrv2k.cfg`（`agrv` Flash 驱动）；底层扫参使用 `pyocd.probe.pydapaccess.DAPAccess`。
+- **一键复现命令**（已在 `XL1549C1W` → `AG32VF303` 实机全量跑通 `OVERALL: PASS`）：
+  ```powershell
+  python FTDI_Sim_Workspace/scripts/ag32/test_ag32vf303_swd.py --serial XL1549C1W --mode all
+  ```
