@@ -275,7 +275,7 @@
    - **CH32V307 `SPI2` 切回 GPIO 前必须等待 `BSY == 0`**：Master Mode 3 下 `RXNE` 在末位采样上升沿置位，但移位器仍保持 `BSY=1` 约半个 SCK 周期；若仅等 `RXNE` 不等 `BSY` 即切换 `GPIOB->CFGHR` 到 `GPIO_TX`，会导致写路径末位/奇偶位毛刺失步。
    - **330 Ω 串阻 + 杜邦线物理 RC 极限实测**：在 `144 MHz`（`36 MHz` SWCLK）与 `168 MHz`（`42 MHz` SWCLK）下均 100% 稳定通过；`192 MHz`（`48 MHz` SWCLK）超过 330 Ω + 杜邦线上升沿 RC 常数（`cannot read IDR`），降频至 `24 MHz`（`SPI2 /8`）可恢复 `1,429.5 KiB/s`。
 
-### 15.2 OpenOCD 与原生异步 Overlapped WinUSB 实测对比（PMODMaster `XL1549C1W` -> Cortex-M4）
+### 15.2 OpenOCD 与原生异步 Overlapped WinUSB 实测对比（PMODMaster `XL1549C1W` -> GD32F350 Cortex-M4）
 
 | 版本 / 主频 / SWCLK | OpenOCD 64 KB Flash 读 | OpenOCD 4 KB SRAM 写 (`verify`) | Overlapped WinUSB `QD=1` (256 KiB) | Overlapped WinUSB `QD=4` (256 KiB) |
 |---|---|---|---|---|
@@ -306,8 +306,8 @@
 
 ### 15.4 高频 SWD 全挡位扫频、协议合规修复与 pyOCD / 三接口并发回归（2026-12-20）
 
-#### 1. 高频 SWD 全挡位扫频实测（单一 Cortex-M4 + 330 Ω + 短杜邦线）
-> **变量控制说明**：下表仅基于当前单一 Cortex-M4 目标板（`DPIDR = 0x2BA01477`）+ 330 Ω 串联电阻 + 短杜邦线测得，**尚未对目标芯片型号与串联阻值做控制变量**。参考业内经验，CH32V307 自身 SPI/IO 实际可超频至 108 MHz，因此 `48 / 54 / 72 MHz` 失步不可直接归因于 CH32V307 IO 能力，更可能受目标芯片 SWD 接收上限及 330 Ω 串联 RC 上升沿共同限制，待更换不同目标 MCU 后做交叉对照。
+#### 1. 高频 SWD 全挡位扫频实测（单一 GD32F350 Cortex-M4 + 330 Ω + 短杜邦线）
+> **变量控制说明**：下表基于 **GD32F350** 目标板（Cortex-M4，`DPIDR = 0x2BA01477`，`CPUID = 0x410FC241`）+ 330 Ω 串联电阻 + 短杜邦线测得，**尚未对串联阻值做控制变量**（后续 §15.4.5 已换用 RP2040 完成跨芯片对照，实测可达 48 MHz）。参考业内经验，CH32V307 自身 SPI/IO 实际可超频至 108 MHz，因此 `48 / 54 / 72 MHz` 失步不可直接归因于 CH32V307 IO 能力，更可能受目标芯片 SWD 接收上限及 330 Ω 串联 RC 上升沿共同限制。
 
 | 主频 (`SYSCLK/PCLK1`) | SPI2 分频 | SWCLK 实测挡位 | DPIDR & 120-word 校验 | 异步 WinUSB `QD=4` 读 | 异步 WinUSB `QD=4` 写 | 备注 |
 |---|---|---|---|---|---|---|
@@ -433,3 +433,34 @@
   1. Windows 官方 `ftdibus.sys` **硬编码校验端点号**（`MI_00 = 0x81/0x02`，`MI_01 = 0x83/0x04`），无法通过重排端点号把真 FT2232H 双通道压进 `EP1~EP3`。
   2. **GD32F350 二合一最优解已跑通**：`FT2232H (PID=0x6010, bcdDevice=0x0700)` + `MI_00` JTAG (`0x81/0x02`) + `MI_01` 描述符占位 (`0x83/0x04`，不初始化硬件 `EP4`) + `MI_02` WinUSB DAPLink (`0x01/0x82`)，所有真实端点严格落在 `EP0~EP3` 且全程免驱。
   3. 实测结束后已将 `XL19E80D` 刷回 `main` 基线固件并清理临时 worktree。
+
+## 18. AGM AG32VF303（RISC-V + 2K LUT FPGA）SWD 兼容性定位、修复与烧录实测（2026-12-20）
+
+将 **AGM AG32VF303**（注：引脚兼容 STM32F103/GD32F303，内核为 **RISC-V `RV32IMAFC` + 2K LUT `AGRV2K` FPGA**，并非 ARM Cortex-M；外部通过 ARM ADIv5 SW-DP `0x2BA01477` + 定制 AHB3-AP `IDR=0x1FFF0011` 挂接 RISC-V Debug Module v0.13）接入 PMODMaster（`XL1549C1W`）SWD 口，使用官方 `tool-agrv_openocd`（`0.12.0+dev`）+ `agrv2k.cfg` 进行通信、MCU Flash 与 FPGA 逻辑区烧录实测。
+
+### 18.1 初始连接失败根因定位与修复
+- **现象**：原固件下 `agrv_openocd` 可读出 `SWD DPIDR = 0x2ba01477` 与 `AP#0 IDR = 0x1FFF0011`，但在 `riscv_examine()` → `dmstatus_scan()` 批处理事务 `@3`（紧跟在 `@2: AP write TAR=0x40` 之后）固定返回 `SWD ack not OK @ 3 JUNK (0b101)`，进而误判为 `riscv-011` 崩溃。
+- **控制变量定位**：通过 CMSIS-DAP 底层对同一组 4 写批处理事务做 `idle_cycles` 扫参：
+  - `idle = 0` / `idle = 1`：固定在 `@3` 失败（`ACK = 0b101`）。
+  - `idle = 2 / 4 / 8`：**100% PASS**（`ACK = 0b001`，正确读回 `DMSTATUS = 0x00030CA2`）。
+  - 根因：AG32VF303 定制 SW-DP 在 SWD **写事务**（尤其奇偶位为 `1` 时）后至少需要 **2 个低电平 idle SWCLK 周期** 才能稳定识别下一帧 Start 位，而 `agrv_openocd` 默认下发 `DAP_TransferConfigure(idle_cycles = 0)`。
+- **固件修复（`App/User/dap/dap_phy_ch32v30x.c`）**：在 `dap_phy_swd_transfer`（SPI2 与 Bit-Bang 双路径）及 `dap_phy_swd_write_block`（SPI2 快速突发路径）中，仅对 **SWD 写事务** 强制保证 `idle >= 2` 个低电平周期，读路径保持原 `s_idle_cycles` 不变（零读吞吐损失，高速写块开销 < 4%）。
+
+### 18.2 SPI2 与 Bit-Bang 双模式扫频、速率上限与无损烧录实测（`XL1549C1W` → `AG32VF303`）
+- **目标识别**：`DPIDR = 0x2ba01477`，`XLEN = 32`，`misa = 0x40801125`（RV32IMAFC），`Device ID = 0x40200001`，`agrv2k.FLASH = 256 KB`（`0x80000000`），`agrv2k.ROM = 8 KB`（`0x00010000`），8 硬件触发器。
+- **板载原镜像布局**：`0x80000000` 为原 RISC-V MCU 固件（当前 `CLK = 0x0`，运行于 **10 MHz HSI**、未启 PLL），`0x80034b00`（含解压头起始于 `0x80033a00`）为已烧录的压缩态 FPGA 逻辑比特流，`check_logic` 校验通过。
+- **SPI2 (`SWD_SPI_DUAL_WIRE=ON`) 与 Bit-Bang (`SWD_SPI_DUAL_WIRE=OFF`, `text 27,960 B`) 全挡位扫频与 64 KiB Flash 实测**：
+
+| SWD 模式 | 请求速率（实际 SWCLK） | 32 KiB SRAM 写 / 校验 | 64 KiB Flash 擦写 / 校验 | 稳定上限与结论 |
+|---|---|---|---|---|
+| **Bit-Bang** (`OFF`) | `500 kHz`（~500 kHz） | `37.2 / 38.8 KiB/s` | — | PASS |
+| **Bit-Bang** (`OFF`) | **`1000 kHz`（~1.0 MHz）** | **`69.2 / 72.2 KiB/s`** | **写 `60.7 KiB/s` / 校验 `511.2 KiB/s`** | **PASS（10 MHz HSI 下最高稳定挡）** |
+| **Bit-Bang** (`OFF`) | `1500 ~ 15000 kHz` | — | — | FAIL（`agrv_openocd` 默认 `idle=0`） |
+| **SPI2** (`ON`) | `500 kHz`（`281 kHz`） | `37.3 / 38.8 KiB/s` | — | PASS |
+| **SPI2** (`ON`) | **`1000 kHz`（`562.5 kHz`）** | **`46.5 / 47.8 KiB/s`** | **写 `42.0 KiB/s` / 校验 `462.9 KiB/s`** | **PASS（10 MHz HSI 下最高稳定挡；整片 256 KiB 回读 ~5.6 s）** |
+| **SPI2** (`ON`) | `1125 ~ 36000 kHz`（`>= 1.125 MHz`） | — | — | FAIL（含 `init@1M -> 升频` 同样失败） |
+
+- **高速上限根因验证（`freq × idle_cycles` 底层扫参矩阵）**：
+  - 使用底层 `DAP_Transfer` 在同一 AG32VF303（10 MHz HSI）上扫描 `freq × idle_cycles`：`4 MHz` 与 `8 MHz` 在 `idle >= 4` 时 **PASS**，**`15 MHz` 在 `idle >= 16` 时 PASS**；而 `idle` 不足时返回 `0x08`（读奇偶校验错，OpenOCD 报 `JUNK`）。
+  - **结论**：物理 SWD 链路本身可跑至 15 MHz，受限点在于 **AG32VF303 处于 10 MHz HSI 时，其定制 AHB3-AP 写后约需 ~1 µs 的内部跨时钟域建立时间，且不回标准 `SWD_ACK_WAIT`**。在默认 `idle >= 2` 写保护下，10 MHz HSI 目标稳定上限为 **`1.0 MHz`**（Bit-Bang `1000 kHz` 实测 `~1.0 MHz` 略快于 SPI2 `1000 kHz` 向下取整的 `562.5 kHz`）；若目标固件启用 PLL 拉高系统主频（如 100–248 MHz），建立时间按比例缩短，SWD 速率可相应提高。同时保持 `idle >= 2` 不拖累 GD32F350 / RP2040 的 36–48 MHz 高速吞吐。
+- **MCU 区与 FPGA 逻辑区双区下载确认**：AG32VF303 的 MCU 固件与 `AGRV2K` FPGA 逻辑比特流共用 `agrv2k.FLASH`（`0x80000000`）与 `agrv` OpenOCD 驱动；已在 MCU 空扇区（`0x80010000`，16/64 KiB）与 FPGA 逻辑空扇区（`0x80038000`，16 KiB）分别实测 `flash write_image erase` + `verify_image` + 擦除还原，原板 `check_logic` 复验 PASS。实测完毕后 `XL1549C1W` 已恢复刷入 `SWD_SPI_DUAL_WIRE=ON` 生产固件。

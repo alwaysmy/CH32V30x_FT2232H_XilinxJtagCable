@@ -648,11 +648,17 @@ SWD_HOT_O2 uint8_t dap_phy_swd_transfer(uint8_t request, uint32_t *data)
                 if (fast) swd_write_bit_fast(bit); else swd_write_bit(bit);
             }
 
-            /* 4. Idle cycles */
-            if (s_idle_cycles > 0U) {
-                swdio_clr();
-                for (n = s_idle_cycles; n > 0U; n--) {
-                    if (fast) swd_clock_cycle_fast(); else swd_clock_cycle();
+            /* 4. Idle cycles (enforce >= 2 low cycles after SWD writes so strict
+             *    SW-DPs such as AGM AG32VF303 settle before the next Start bit;
+             *    reads keep s_idle_cycles untouched for full throughput). */
+            {
+                uint32_t idle = (!(request & DAP_TRANSFER_RnW) && (s_idle_cycles < 2U))
+                                    ? 2U : s_idle_cycles;
+                if (idle > 0U) {
+                    swdio_clr();
+                    for (n = idle; n > 0U; n--) {
+                        if (fast) swd_clock_cycle_fast(); else swd_clock_cycle();
+                    }
                 }
             }
             swdio_set();
@@ -789,10 +795,16 @@ SWD_HOT_O2 uint8_t dap_phy_swd_transfer(uint8_t request, uint32_t *data)
             }
         }
 
-        /* Idle cycles */
-        swdio_clr();
-        for (n = s_idle_cycles; n > 0U; n--) {
-            swd_clock_cycle();
+        /* Idle cycles (enforce >= 2 low cycles after SWD writes) */
+        {
+            uint32_t idle = (!(request & DAP_TRANSFER_RnW) && (s_idle_cycles < 2U))
+                                ? 2U : s_idle_cycles;
+            if (idle > 0U) {
+                swdio_clr();
+                for (n = idle; n > 0U; n--) {
+                    if (fast) swd_clock_cycle_fast(); else swd_clock_cycle();
+                }
+            }
         }
         swdio_set();
         return (uint8_t)ack;
@@ -1132,6 +1144,13 @@ SWD_HOT_O2 uint8_t dap_phy_swd_write_block(uint8_t request, const uint8_t *src_l
                     swd_spi_tx_u32_fast(val);
                     gpiob->CFGHR = cfghr_gpio_tx;
                     gpiob->BSHR = par_bshr;
+                    __asm volatile ("nop\n\tnop\n\tnop");
+                    gpiob->BSHR = clk;
+                    /* 2 idle low cycles after SWD write for strict SW-DPs (e.g. AG32VF303) */
+                    gpiob->BCR = clk | SWD_DIO_PIN;
+                    __asm volatile ("nop\n\tnop\n\tnop");
+                    gpiob->BSHR = clk;
+                    gpiob->BCR = clk;
                     __asm volatile ("nop\n\tnop\n\tnop");
                     gpiob->BSHR = clk;
                     ack = SWD_ACK_OK;
