@@ -491,3 +491,15 @@
   ```powershell
   python FTDI_Sim_Workspace/scripts/stm32/test_stm32g031_swd.py --serial XL1549C1W --mode all
   ```
+
+### 19.1 STM32G031 超频高频上限探测（`OC_TEST_MHZ = 168 / 192 / 216`）与跨芯片对照
+在相同 330 Ω 串阻 + 短杜邦线条件下，将 `XL1549C1W` 依次刷入 `168 / 192 / 216 MHz` 超频固件探测 STM32G031 的极限 SWCLK（测试完毕已恢复标频 `144 MHz` 生产固件并复验 `36.0 MHz` PASS）：
+
+| 探针主频 / 分频 | SWCLK | OpenOCD 4 KiB SRAM 写 | OpenOCD 64 KiB Flash 回读 | pyOCD 全量扫频 | 稳定性结论 |
+|---|---|---|---|---|---|
+| **144 MHz `/4`** | **`36.0 MHz`** | **`1,000.0 KiB/s`** | **`1,251.8 KiB/s`** | **PASS** | **100% 稳定（推荐生产上限）** |
+| 168 MHz `/4` | `42.0 MHz` | `941.6~1,140.6 KiB/s`（PASS） | 失步（FAIL） | FAIL（`ACK=0`） | 边缘临界（不稳定） |
+| 192 MHz `/4` | `48.0 MHz` | `1,332.9 KiB/s`（PASS） | 首轮 `1,451.9 KiB/s` PASS / 复测 FAIL | FAIL（`ACK=0`） | 边缘临界（不稳定） |
+| 216 MHz `/4` | `54.0 MHz` | FAIL | FAIL | FAIL（`ACK=0`） | 完全失步 |
+
+> **四款目标芯片高频上限横向对照（相同 330 Ω 串阻 + 短杜邦线）**：**RP2040** 稳定至 **`48.0 MHz`**（54 MHz 失步） > **GD32F350** 稳定至 **`42.0 MHz`**（48 MHz 失步） > **STM32G031** 稳定至 **`36.0 MHz`**（42/48 MHz 边缘偶发失步，54 MHz 完全失步） > **AG32VF303（10 MHz HSI）** 受片上 AHB3-AP CDC 窗口限制在默认 `idle=2` 下稳定至 **`1.0 MHz`**（拉大 `idle` 物理可达 15 MHz）。
