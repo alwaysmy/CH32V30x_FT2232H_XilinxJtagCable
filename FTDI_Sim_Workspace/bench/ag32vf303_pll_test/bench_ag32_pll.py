@@ -48,7 +48,7 @@ def do_info(serial: str, speed_khz: int) -> None:
     print(f"  RC={r.returncode}")
 
 
-def do_sweep(serial: str, speeds: list[int], size_kb: int = 32) -> None:
+def do_sweep(serial: str, speeds: list[int], size_kb: int = 64) -> None:
     data = bytes(((i * 37 + 0x5A) & 0xFF) for i in range(size_kb * 1024))
     with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as tf:
         tf.write(data)
@@ -61,21 +61,29 @@ def do_sweep(serial: str, speeds: list[int], size_kb: int = 32) -> None:
                 "halt; "
                 "set clk [mrw 0x0300000C]; "
                 "echo [format {CLK_CNTL=0x%08x} $clk]; "
+                "set t0 [clock milliseconds]; "
                 f"load_image {{{bin_posix}}} 0x20004000 bin; "
+                "set t1 [clock milliseconds]; "
                 f"verify_image {{{bin_posix}}} 0x20004000 bin; "
-                "resume; exit"
+                "set t2 [clock milliseconds]; "
+                "echo [format {TIMING_MS wr=%d vfy=%d} [expr {$t1-$t0}] [expr {$t2-$t1}]]; "
+                "resume; shutdown"
             )
             r = run_oocd(serial, spd, cmds)
             out = r.stdout + "\n" + r.stderr
-            ok = (r.returncode == 0) and ("verified" in out) and ("Error" not in out)
+            ok = (r.returncode == 0) and ("TIMING_MS" in out) and ("Error" not in out)
             clk_m = re.search(r"CLK_CNTL=(0x[0-9a-fA-F]+)", out)
-            spd_m = re.search(r"(\d+\.\d+\s+KiB/s)", out)
-            vfy_m = re.findall(r"(\d+\.\d+\s+KiB/s)", out)
-            rates = ", ".join(vfy_m) if vfy_m else ""
+            tm = re.search(r"TIMING_MS wr=(\d+) vfy=(\d+)", out)
             clk_s = clk_m.group(1) if clk_m else "?"
-            err_lines = [l.strip() for l in out.splitlines() if "Error" in l or "JUNK" in l]
-            err_s = f"  [{err_lines[0]}]" if (not ok and err_lines) else ""
-            print(f"  {spd:6d} kHz | {'PASS' if ok else 'FAIL'} | CLK={clk_s} | {rates}{err_s}")
+            if ok and tm:
+                wr_ms, vfy_ms = max(1, int(tm.group(1))), max(1, int(tm.group(2)))
+                wr_kbs = size_kb * 1000.0 / wr_ms
+                vfy_kbs = size_kb * 1000.0 / vfy_ms
+                rates = f"wr={wr_kbs:6.1f} KiB/s ({wr_ms} ms) | vfy={vfy_kbs:6.1f} KiB/s ({vfy_ms} ms)"
+            else:
+                err_lines = [l.strip() for l in out.splitlines() if "Error" in l or "JUNK" in l]
+                rates = err_lines[0] if err_lines else f"RC={r.returncode}"
+            print(f"  {spd:6d} kHz | {'PASS' if ok else 'FAIL'} | CLK={clk_s} | {rates}")
     finally:
         if os.path.exists(bin_path):
             os.remove(bin_path)
@@ -102,10 +110,35 @@ def do_flash_pll(serial: str, speed_khz: int, bench_dir: Path) -> None:
     print(f"MCU flash RC={r.returncode}")
 
 
+def do_flash_bench(serial: str, speed_khz: int, size_kb: int = 16) -> None:
+    data = bytes(((i * 73 + 0xA5) & 0xFF) for i in range(size_kb * 1024))
+    with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as tf:
+        tf.write(data)
+        bin_path = tf.name
+    try:
+        bin_posix = bin_path.replace("\\", "/")
+        cmds = (
+            "halt; "
+            f"flash write_image erase {{{bin_posix}}} 0x80010000 bin; "
+            f"verify_image {{{bin_posix}}} 0x80010000 bin; "
+            f"flash erase_address 0x80010000 {size_kb * 1024}; "
+            "resume; shutdown"
+        )
+        r = run_oocd(serial, speed_khz, cmds)
+        out = r.stdout + "\n" + r.stderr
+        print(f"=== {size_kb} KiB Flash Write+Verify @ {speed_khz} kHz (RC={r.returncode}) ===")
+        for line in out.splitlines():
+            if any(k in line for k in ("clock speed", "erased", "wrote", "verified", "Error")):
+                print(" ", line)
+    finally:
+        if os.path.exists(bin_path):
+            os.remove(bin_path)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--serial", required=True)
-    ap.add_argument("--mode", choices=["info", "sweep", "flash-mcu"], default="info")
+    ap.add_argument("--mode", choices=["info", "sweep", "flash-mcu", "flash-bench"], default="info")
     ap.add_argument("--speed", type=int, default=1000)
     ap.add_argument("--speeds", default="500,1000,1500,2000,4000,8000,10000,15000,18000,36000")
     args = ap.parse_args()
@@ -117,6 +150,8 @@ def main() -> int:
         do_sweep(args.serial, speeds)
     elif args.mode == "flash-mcu":
         do_flash_pll(args.serial, args.speed, Path(__file__).parent)
+    elif args.mode == "flash-bench":
+        do_flash_bench(args.serial, args.speed)
     return 0
 
 

@@ -31,7 +31,7 @@
 | **T-VIV-04** | VIO 实时交互压力测试 | 烧录含 VIO + 计数器/LED 的 7020 测试工程；Tcl 循环 100 次 `set_property OUTPUT_VALUE` → `commit_hw_vio` → `refresh_hw_vio` 校验输入探针回读 | 100/100 次写入与回读完全匹配，无 `hw_server` 断链或超时 |
 | **T-VIV-05** | ILA 长稳触发与大深度抓取 | 烧录含大深度 ILA（如 4096~16384 深度、宽探针）的工程；循环执行 `run_hw_ila` → `wait_on_hw_ila` → `upload_hw_ila_data` 持续 ≥ 10 分钟，并覆盖 `display_hw_ila_data` 波形上传 | ≥ 10 分钟零断链、零丢包、零 `TDO` 校验错，捕获数据与预期计数器序列 100% 吻合 |
 | **T-VIV-06** | QSPI Flash 烧录、校验与重启动 | 在 Vivado/XSDB（或 `program_flash`）对 7020 / A7 板载 Flash 写入并校验、Boot from Flash | 已由 A7 `W25Q128BV` 烧录校验与 Boot from Flash 覆盖（免测物理断电） |
-| **T-VIV-07** | OpenOCD 兼容性测试 | 使用本机 OpenOCD 0.12.0 (`ftdi` 驱动) 扫描链 | Windows 下 `ftdi` 驱动需 `libusb`/WinUSB 接管 `MI_00`（与官方 `ftdibus.sys`/Vivado 互斥），详见 `TEST_REPORT.md` §20.4 |
+| **T-VIV-07** | OpenOCD 兼容性测试 | 使用本机 OpenOCD 0.12.0 (`ftdi` 驱动) 扫描链 | **PASS**（5 MHz / 30 MHz Zynq-7020 扫链与 IR/DR 校验全通；Windows 需 `MI_00` 绑定 `WinUSB` 且可与 `MI_02` CMSIS-DAP v2 共存，详见 `TEST_REPORT.md` §20.4） |
 
 ---
 

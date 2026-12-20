@@ -527,10 +527,39 @@
 | `18.0 / 36.0 MHz` | 不支持 | `FAIL / FAIL / FAIL / FAIL / FAIL / PASS`（**物理 36.0 MHz PASS**） |
 
 - **定性结论**：`1.0 MHz` 上限 100% 源于 **AG32VF303 在 10 MHz HSI 下的内部 AHB3-AP 跨时钟域延迟（`~0.9~1.0 µs`）且不回 `SWD_ACK_WAIT`**，而非 XLink 下载器问题；XLink 在物理上限（36 MHz vs 10 MHz）与默认 `agrv_openocd` 开箱兼容性上均优于商业 DAPLink。
-- **200 MHz PLL 基准工程已存档**：`bench/ag32vf303_pll_test/`（`platformio.ini`、`pll_test.ve`、`src/main.c`、`bench_ag32_pll.py`、`README.md`），已完成 8 MHz HSE → 200 MHz PLL 逻辑位流与 1,540 B MCU 固件编译，待 AG32VF303 接回 `XL1549C1W` 即可一键烧录并扫频验证 200 MHz PLL 下的最高速率。
+- **200 MHz PLL 基准工程已存档**：`bench/ag32vf303_pll_test/`（`platformio.ini`、`pll_test.ve`、`src/main.c`、`bench_ag32_pll.py`、`README.md` 及 `prebuilt/`），已完成 8 MHz HSE → 200 MHz PLL 逻辑位流与 1,540 B MCU 固件编译，实机烧录与极限扫频结果见 §20.5。
 
-### 20.3 `A7_CH32V305` 最新固件升级、`FT232H` 单通道回归与 `T-VIV-07` 说明
+### 20.3 `A7_CH32V305` 最新固件升级、`FT232H` 单通道回归与 GUI 硬件参考
 - **`A7_CH32V305`（`XL19E80D` / `19E80DA`）更新复验**：使用最新 `main` 基线重新构建 `App/build_a7`（`20,328 B`），经 `XLinkStudio --flash --sn 19E80DA` 通过 WinUSB Bootloader `V2.1.0` 完成无损升级与 `--info` 复验 PASS。
 - **`FT232H` 单通道生产回归（`PID=0x6014`）**：`-DFTDI_DEV=FT232H -DFTDI_EXTRA_INTF=NONE` 编译 `16,740 B`（RAM 仅 `7.8 KB`），刷入 `XL1549C1W` 后 Windows 10 原生免驱枚举 `USB\VID_0403&PID_6014\XL1549C1`（`Status=OK`），`XLinkStudio --info --sn 1549C1` 回读 `IsUsbHighSpeed=true, HWSPI, UID_SN`，D2XX MPSSE `0xAA` 同步回包 `0xFA 0xAA` **PASS**；复验后已刷回默认 `FT2232H + WinUSB (MI_02)`（`34,112 B`）并确认 `1549C1A` 恢复正常。
-- **`T-VIV-07`（Windows OpenOCD 0.12.0 `ftdi` 驱动）**：在保持 `MI_00` 绑定官方 `ftdibus.sys`（兼容 Vivado/D2XX）的 Windows 主机上，OpenOCD `ftdi` 驱动因底层走 `libusb` 会返回 `LIBUSB_ERROR_NOT_SUPPORTED`（需用 Zadig 将 `MI_00` 替换为 WinUSB 方可直接跑 OpenOCD `ftdi`，与 Vivado D2XX 互斥；Linux 下无此限制）。
 - **硬件设计参考内置 GUI**：已在 `tools/XLinkStudio/MainWindow.xaml` 新增「硬件设计参考 (原理图与接线)」标签页（`dotnet build -c Release` 0 告警 0 错误），并同步更新 `README.md` 与 `docs/DESIGN.md` 指引。
+
+### 20.4 `T-VIV-07`：OpenOCD 0.12.0 `ftdi` 驱动（`MI_00` WinUSB）30 MHz Zynq-7020 实测 PASS
+将 `XL1549C1W` 的 `MI_00` 通过 Zadig 切换为 **`WinUSB`** 后，使用本机 OpenOCD（`0.12.0+dev 2025-10-09`）`adapter driver ftdi`（`ftdi vid_pid 0x0403 0x6010`，`ftdi channel 0`，`ftdi layout_init 0x0008 0x000b`）对 `Hellofpga-7020` 执行实机 JTAG 扫链与 IR/DR 寄存器读回测试：
+- **5,000 kHz 与 30,000 kHz（SPI1 36 MHz）双挡位全通（`RC = 0`）**：
+  - `JTAG tap: zynq.pl tap/device found: 0x23727093 (mfg: 0x049 (Xilinx), part: 0x3727, ver: 0x2)`
+  - `JTAG tap: zynq.cpu tap/device found: 0x4ba00477 (mfg: 0x23b (ARM Ltd), part: 0xba00, ver: 0x4)`
+  - `irscan zynq.pl 0x09; drscan zynq.pl 32 0` 准确回读 IDCODE，无超时或位错。
+- **Windows 驱动选型与多接口共存结论**：
+  - **`MI_00 = WinUSB`**（推荐用于 OpenOCD）：OpenOCD `ftdi`（`MI_00`）与 `XLink CMSIS-DAP v2`（`MI_02`，`pyocd` / `agrv_openocd`）可**同时在线共存**，互不干扰。
+  - **`MI_00 = libusb-win32`**（禁止使用）：不仅自身返回 `LIBUSB_ERROR_ACCESS`，还会连带阻塞 `libusb-1.0` 枚举同设备的 `MI_02` CMSIS-DAP 接口。
+  - **`MI_00 = ftdibus.sys`**（官方 FTDI D2XX）：用于 Vivado `hw_server` / `XLinkStudio`；与 OpenOCD `ftdi` 的 `WinUSB` 驱动在 Windows 下互斥，按需在设备管理器或 Zadig 中切换即可。
+
+### 20.5 AG32VF303 @ 200 MHz PLL 极限速率实测（`XL1549C1W` 标频 144 MHz 固件）
+将 `AG32VF303` 接回 `XL1549C1W`（未改动生产固件），通过 `bench/ag32vf303_pll_test/` 烧录 200 MHz PLL 逻辑位流（`pll_test.bin`，3,217 B @ `0x80034000`，片上振荡器校准 = 77，耗时 3.12 s）与 MCU 固件（`ag32vf303_pll_test.bin`，1,540 B @ `0x80000000`，耗时 2.48 s），确认 `CLK_CNTL = 0x00001176`（`PLL_RDY=1 | PLL_ON=1 | HSE_RDY=1 | HSE_ON=1 | SRC_PLL=2`，200 MHz PLL 已锁定运行）后，使用 `bench/ag32vf303_pll_test/bench_ag32_pll.py` 测得全挡位 64 KiB SRAM 读写与 16 KiB Flash 擦写校验吞吐：
+
+| 请求速率（实际 SPI2 SWCLK） | 64 KiB SRAM 写吞吐（耗时） | 64 KiB SRAM 校验吞吐（耗时） | 16 KiB Flash 擦写校验 | `agrv_openocd` 结论 |
+|---|---|---|---|---|
+| `1000 kHz`（`562.5 kHz`, `/256`） | `46.6 KiB/s`（`1373 ms`） | `1230.8 KiB/s`（`52 ms`） | **PASS**（`RC=0`） | PASS |
+| `2250 kHz`（`2.25 MHz`, `/64`） | `155.7 KiB/s`（`411 ms`） | `3047.6 KiB/s`（`21 ms`） | — | PASS |
+| `4500 kHz`（`4.50 MHz`, `/32`） | `275.9 KiB/s`（`232 ms`） | `4266.7 KiB/s`（`15 ms`） | — | PASS |
+| **`9000 kHz`（`9.00 MHz`, `/16`）** | **`447.6 KiB/s`（`143 ms`，+9.6×）** | **`5818.2 KiB/s`（`11 ms`，+4.7×）** | **PASS**（`RC=0`） | **PASS（200 MHz PLL 下 OpenOCD 稳定上限）** |
+| `18000 kHz`（`18.0 MHz`, `/8`） | — | — | — | FAIL（`Examination failed`） |
+| `36000 kHz`（`36.0 MHz`, `/4`） | — | — | — | FAIL（`Examination failed`） |
+
+- **底层 `DAP_Transfer (0x05)` `idle` 矩阵（200 MHz PLL vs 10 MHz HSI）**：
+  - `9.0 MHz`：`i0 / i2 / i4 / i8 / i16 / i32` **全通**。
+  - `18.0 MHz`：`i0 / i2 / i4 / i8 / i16 / i32` 单组 4 事务全通（OpenOCD 密集 `Examination` 下因背靠背 DM/progbuf 访问略超稳定余量，故 OpenOCD 推荐稳定上限为 **`9.0 MHz`**）。
+  - `36.0 MHz`：`i0 / i2` 失败，`i4 / i8 / i16 / i32` **全通**——物理 36 MHz 所需 `idle` 从 10 MHz HSI 时的 **`32`** 骤降至仅 **`4`**（缩小 **8×**），直接印证 §18.2/§20.2 提出的「AG32VF303 片上 AHB3-AP 跨时钟域建立时间随系统主频成反比」根因模型。
+- **最终结论**：在完全不修改 XLink 固件的前提下，仅将 AG32VF303 切至 200 MHz PLL，`agrv_openocd` 稳定上限即由 **`1.0 MHz` 提升至 `9.0 MHz`**，64 KiB SRAM 写吞吐由 **`46.6 KiB/s` 暴涨至 `447.6 KiB/s`（+9.6×）**，校验吞吐达 **`5,818.2 KiB/s`**，16 KiB Flash 擦写校验全通。
+
