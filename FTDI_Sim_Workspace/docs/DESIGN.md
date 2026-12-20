@@ -172,7 +172,7 @@ CH32V307 默认主频 144 MHz 且 `SetSysClockTo144_HSE()` 将 APB1 (PCLK1) 配�
 ## 8. v1.5 扩展架构：12 路 MPSSE GPIO、WinUSB Bootloader V2.1.0 与 SWD-on-SPI2 预留
 
 - **12 路 Channel A 扩展 MPSSE GPIO (`board_cfg.h` + `ftdi_mpsse.c`)**：在 Channel B 占用 USART2 串口的同时，Channel A 完整开放 `ADBUS4~7` (`0x80/0x81`) 与 `ACBUS0~7` (`0x82/0x83`) 共 12 路扩展 IO，均可通过独立宏配置端口/引脚/推挽或开漏/上拉或下拉；未启用引脚自动回退至影子寄存器与 Vivado 兼容掩码。
-- **Bootloader V2.1.0 免驱 WinUSB (`VID=0x4348, PID=0x55E1`)**：在 USBHS 与 USBFS 驱动中集成 MS OS 1.0 WCID 描述符（`0xEE` `"MSFT100"`, `CompatID="WINUSB"`, `DeviceInterfaceGUID="{F710B007-4348-55E1-9A2B-1C3D5E7F9012}"`），避开旧 `0x55E0` 的 CH375 驱动；配套 C# WPF 高分屏工具 `tools/FTLinkStudio/` 内置原生 WinUSB IAP 源码与可视化引脚/CMake 代码生成器。
+- **Bootloader V2.1.0 免驱 WinUSB (`VID=0x4348, PID=0x55E1`)**：在 USBHS 与 USBFS 驱动中集成 MS OS 1.0 WCID 描述符（`0xEE` `"MSFT100"`, `CompatID="WINUSB"`, `DeviceInterfaceGUID="{F710B007-4348-55E1-9A2B-1C3D5E7F9012}"`），避开旧 `0x55E0` 的 CH375 驱动；配套 C# WPF 高分屏工具 `tools/XLinkStudio/` 内置原生 WinUSB IAP 源码、可视化引脚/CMake 代码生成器及「硬件设计参考」标签页。
 - **CMSIS-DAP SWD-on-SPI2 硬件加速预留**：`board_cfg.h` 预留 `SPI2`（`PB13=SWCLK`、`PB15=SWDIO`、`PB14=SWDIO_IN`、`PB12=SWD_nRST`），与 SPI1 JTAG (`PA4~7`)、USART2 (`PA2~3`) 及 USBHS (`PB6/PB7`) 零冲突，供下一阶段直接挂载 CMSIS-DAP。
 
 

@@ -98,9 +98,36 @@ cmake -S App -B App/build -DFTDI_DEV=FT2232H -DFTDI_EXTRA_INTF=NONE -DFTDI_FORCE
 cmake --build App/build -j 8
 ```
 
+## 实测性能与跨芯片兼容性总览
+
+全部数据均来自实机硬件与自动化脚本复现（完整原始日志见 `docs/TEST_REPORT.md`）：
+
+| 通道 / 测试场景 | 目标平台 | 实测指标 | 结论 |
+|---|---|---|---|
+| **JTAG (`MI_00`, Vivado 30 MHz → SPI1 36 MHz)** | Zynq-7020 (`XC7Z020`) / Artix-7 (`XC7A35T`) | 4.05 MB `.bit` 烧录 **1.101 s (~29.40 Mbps, 12.9× vs Bit-Bang)**；ILA/VIO/QSPI Flash Boot 全通 | PASS |
+| **JTAG (`MI_00`, OpenOCD 0.12.0 `ftdi` 驱动)** | Zynq-7020 (`XC7Z020`) | 5 MHz / **30 MHz** 扫链与 IR/DR IDCODE 校验全通（`MI_00` 用 `WinUSB`，与 `MI_02` 共存） | PASS |
+| **UART (`MI_01`, USART2 双向 DMA)** | `PA2 <-> PA3` 自环 | **6 Mbps 连续 10 分钟（357.29 MB）0 误码**；支持与 30 MHz JTAG + 36 MHz SWD 三路并发 | PASS |
+| **CMSIS-DAP v2.1 (`MI_02`, SPI2 双线)** | Cortex-M4 (`GD32F350`) | 标称 `144 MHz / 36 MHz` 异步 WinUSB **读 1.88 MB/s / 写 2.03 MB/s**；`168 MHz / 42 MHz` 达 **2.24 MB/s** | PASS |
+| **跨芯片 SWD 高频上限实测** | **RP2040 / GD32F350 / STM32G031** | 330 Ω 串阻 + 短杜邦线稳定上限：**RP2040 `48 MHz`** > **GD32F350 `42 MHz`** > **STM32G031 `36 MHz`** | PASS |
+| **RISC-V + FPGA 异构芯片 SWD** | **AG32VF303**（10 MHz HSI / 200 MHz PLL） | 内建写后 `idle >= 2` 开箱直连（商业 `Air32 MINI DAPLink` 默认失败）；200 MHz PLL 下稳跑 **`9.0 MHz`**（64 KiB SRAM 写 **447.6 KiB/s, +9.6×**，Flash 擦写全通） | PASS |
+
+## Windows 驱动切换与注意事项（Vivado / XLinkStudio vs OpenOCD `ftdi`）
+
+`FT2232H + WINUSB` 复合设备在 Windows 下包含三个接口：`MI_00`（JTAG）、`MI_01`（UART）、`MI_02`（CMSIS-DAP v2 WinUSB）。
+
+| 使用场景 | `MI_00` 推荐驱动 | `MI_02` (CMSIS-DAP v2) 状态 | 说明 |
+|---|---|---|---|
+| **Vivado `hw_server` / Vitis / `XLinkStudio`** | 官方 FTDI **`ftdibus.sys`**（默认免驱） | 正常可用（WinUSB） | 日常 Xilinx FPGA 开发与固件升级推荐状态 |
+| **OpenOCD `adapter driver ftdi`** | **`WinUSB`**（通过 Zadig 替换 `MI_00`） | **可同时在线共存** | 实测 30 MHz JTAG (`MI_00`) 与 `pyocd`/`agrv_openocd` (`MI_02`) 互不干扰 |
+| **禁止配置** | **`libusb-win32`（严禁使用）** | **会被连带阻塞** | `MI_00` 会报 `LIBUSB_ERROR_ACCESS`，并阻塞 `libusb-1.0` 枚举同设备的 `MI_02` |
+
+- **如何从 OpenOCD (`WinUSB`) 一键还原回 Vivado/XLinkStudio（官方 FTDI 驱动）**：打开 Windows **设备管理器** → 展开「通用串行总线设备」→ 右键 `XLink JTAG`（对应 `MI_00`）→ **更新驱动程序** → **浏览我的电脑以查找驱动程序** → **让我从计算机上的可用驱动程序列表中选取** → 选择 **`USB Serial Converter A`**（FTDI）即可恢复，无需卸载重装。
+- Linux 下无此互斥限制，可直接按 udev 规则使用 OpenOCD `ftdi` 与 CMSIS-DAP v2。
+
 ## 相关文档与测试套件
 
 - 架构与协议设计：`docs/DESIGN.md`
-- 硬件实测报告：`docs/TEST_REPORT.md`
+- 测试用例计划：`docs/TEST_PLAN.md`
+- 硬件实测与性能基准报告：`docs/TEST_REPORT.md`
 - 版本变更记录：`CHANGELOG.md`
-- 自动化测试：`tests/test_usb_mpsse_suite.py`、`tests/test_jtag_bypass_spi.py`、`tests/test_uart_6m_10min.py`、`tests/test_winusb_echo.py`
+- 自动化测试与基准工程：`tests/`、`scripts/stm32/test_stm32g031_swd.py`、`scripts/ag32/test_ag32vf303_swd.py`、`bench/ag32vf303_pll_test/`

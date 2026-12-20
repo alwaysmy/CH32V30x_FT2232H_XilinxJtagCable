@@ -2,6 +2,21 @@
 
 All notable changes to `FTDI_Sim_Workspace` (CH32V30x FT2232H/FT232H USB-JTAG, UART & CMSIS-DAP v2 Emulator) are documented in this file.
 
+## [v1.8.0] - 2026-12-21
+
+### Added & Verified
+- **跨芯片 SWD 全挡位兼容与极限实测** (`docs/TEST_REPORT.md` §18–§20, `scripts/stm32/`, `scripts/ag32/`, `bench/ag32vf303_pll_test/`):
+  - **AG32VF303 (RISC-V + FPGA)**：定位并修复自定义 SW-DP 写后缺 `idle` 导致的 `agrv_openocd` 连接失败（仅对 SWD 写路径强制 `idle >= 2`，读路径零损耗）；背靠背对比商业 `LuatOS Air32 MINI DAPLink`（默认连接失败）验证 XLink 开箱直连优势；存档 200 MHz PLL 基准工程，实测 200 MHz PLL 下 `agrv_openocd` 稳定上限由 `1.0 MHz` 提升至 **`9.0 MHz`**（64 KiB SRAM 写 **`447.6 KiB/s`, +9.6×**，校验 **`5,818.2 KiB/s`**，16 KiB Flash 擦写校验全通，`36 MHz` 最小 `idle` 从 `32` 降至 `4`）。
+  - **STM32G031 (Cortex-M0+)**：完成 `1.0 ~ 36.0 MHz` 全挡位 pyOCD/OpenOCD 扫频与 Flash 擦写校验（36 MHz 稳定上限，OpenOCD 64 KiB Flash 回读 `1,251.8 KiB/s`），补全 RP2040 (`48 MHz`) > GD32F350 (`42 MHz`) > STM32G031 (`36 MHz`) > AG32VF303 四芯片对照矩阵。
+  - **OpenOCD 0.12.0 `ftdi` 驱动 (`T-VIV-07`)**：实测 `MI_00` 绑定 `WinUSB` 下 5 MHz / **30 MHz** Zynq-7020 扫链与 IR/DR 校验全通，并验证 `MI_00 (WinUSB)` 与 `MI_02 (CMSIS-DAP v2)` 同时共存（明确标注禁用 `libusb-win32` 与还原官方 FTDI 驱动步骤）。
+  - **产线与单通道回归**：完成 `A7_CH32V305` (`19E80DA`) 生产固件升级复验与 `FT232H` 单通道 (`PID=0x6014`) 枚举/MPSSE 回归。
+- **`XLinkStudio` 上位机重命名与「硬件设计参考」内置 Tab** (`tools/XLinkStudio/`):
+  - 正式统一命名为 `XLinkStudio`，新增 Tab 3「硬件设计参考（原理图与接线）」，涵盖 CH32V307/305 最小系统、双板型引脚对照、SPI2 双线 SWD `330~470 Ω` 串阻原理及 4 端点 MCU 裁剪边界。
+
+### Fixed & Hardened (v1.7.1 / v1.7.2)
+- **CMSIS-DAP 默认时钟与协议合规**：默认上电 SWD 时钟设为 `1 MHz`（与 ARM DAPLink 一致），新增 `DAP_TransferAbort (0x07)` ISR 实时抢占、中低速挡位 ACK/TA 限速与 `>= 36 MHz` 路径 1-nop $t_{ov}$ 采样裕量。
+- **三路满载并发加固与 CherryUSB USBHS 修复**：同步修复 CH32 USBHS `INT_ST`/`RX_LEN` 快照、`TOG_OK==0` 重试与 `usbd_ep_is_stalled()` 位掩码问题；扩大 UART RX/TX DMA 缓冲至 `8 KB / 4 KB` 并提升 `USART2 RX` 为 `DMA1` 唯一 `VeryHigh` 优先级；补齐 `dap_transport_poll()` 传输层自愈与关中断热路径有界超时。
+
 ## [v1.7.0] - 2026-12-20
 
 ### Added & Optimized
