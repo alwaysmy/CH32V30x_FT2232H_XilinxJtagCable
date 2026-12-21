@@ -708,9 +708,21 @@ void ftdi_timer_handle(void)
 {
 	if (ftdevs[0].timeout) {
 		if (time_ms >= ftdevs[0].timeout) {
-			dbg_cnt_timer_fire++;
-			ftdevs[0].timeout = 0;
-			jtag_in_submit(0, 0);
+#ifdef BOARD_GD32F350G8
+			/* GD32F350 USBFS 单口 1.25KB FIFO SRAM 冒险规避：
+			 * 当 EP2 OUT 正在高频持续流式接收（如 15/30 MHz FPGA bitstream 0x19 下载）
+			 * 且无待发有效 TDO 响应 (jtag_resp_size <= 2) 时，推迟空 2B 状态包的 EP1 IN 提交，
+			 * 避免高频 OUT 与周期性空 IN 在单口 FIFO 上并发碰撞导致 bitstream 偶发 CRC 错。 */
+			if (jtag_resp_size <= 2 &&
+			    (jtag_out_full[0] || jtag_out_full[1] || m_state != MPSSE_IDLE)) {
+				ftdevs[0].timeout = time_ms + ftdevs[0].latency_timer;
+			} else
+#endif
+			{
+				dbg_cnt_timer_fire++;
+				ftdevs[0].timeout = 0;
+				jtag_in_submit(0, 0);
+			}
 		}
 	}
 #if (FTDI_DEV != FT232H) && !defined(FTDI_NO_UART_CHB)

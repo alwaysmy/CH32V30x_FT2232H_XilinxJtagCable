@@ -735,6 +735,8 @@ static void spi1_dma_burst(const uint8_t *tx_buf, uint8_t *rx_buf, uint16_t len,
 			while ((SPI_STAT(SPI0) & SPI_STAT_TBE) == 0U) {}
 			SPI_DATA(SPI0) = out_b;
 		}
+		/* 必须先等 TBE=1（末字节已装入移位寄存器）再等 TRANS=0 */
+		while ((SPI_STAT(SPI0) & SPI_STAT_TBE) == 0U) {}
 		while ((SPI_STAT(SPI0) & SPI_STAT_TRANS) != 0U) {}
 		(void)SPI_DATA(SPI0);
 		(void)SPI_STAT(SPI0);
