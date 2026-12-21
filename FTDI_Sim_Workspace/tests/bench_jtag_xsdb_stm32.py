@@ -36,7 +36,14 @@ def open_d2xx_by_sn(sn_prefix: str):
             target_idx = i
             found_sn = sn
             break
-    assert target_idx is not None, f"D2XX device matching {sn_prefix!r}*A not found!"
+    if target_idx is None:
+        for i in range(num.value):
+            sn = nodes[i].SerialNumber.decode("ascii", errors="ignore")
+            if sn_prefix in sn:
+                target_idx = i
+                found_sn = sn
+                break
+    assert target_idx is not None, f"D2XX device matching {sn_prefix!r} not found!"
     h = ctypes.c_void_p()
     assert ftd2xx.FT_Open(target_idx, ctypes.byref(h)) == 0
     assert ftd2xx.FT_ResetDevice(h) == 0

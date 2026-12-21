@@ -1,6 +1,13 @@
 #include "dap_phy.h"
 #include "board_cfg.h"
+#include "usb_config.h"
 #include "ch32v30x.h"
+
+#ifdef CONFIG_USB_HS
+#define SWD_USB_IRQn USBHS_IRQn
+#else
+#define SWD_USB_IRQn OTG_FS_IRQn
+#endif
 
 /* ============================================================================
  * CH32V30x SWD Wire PHY Backend (PB13=SWCLK, PB14=SWDIO/MISO, PB15=MOSI, PB12=nRST)
@@ -278,16 +285,18 @@ SWD_ALWAYS_INLINE uint32_t swd_parity32(uint32_t v)
 
 SWD_ALWAYS_INLINE void swd_usbhs_irq_mask(void)
 {
-    PFIC->IRER[(uint32_t)USBHS_IRQn >> 5] = (1U << ((uint32_t)USBHS_IRQn & 0x1FU));
+    PFIC->IRER[(uint32_t)SWD_USB_IRQn >> 5] = (1U << ((uint32_t)SWD_USB_IRQn & 0x1FU));
+    __asm volatile ("" ::: "memory");
 }
 
 SWD_ALWAYS_INLINE void swd_usbhs_irq_unmask(void)
 {
-    PFIC->IENR[(uint32_t)USBHS_IRQn >> 5] = (1U << ((uint32_t)USBHS_IRQn & 0x1FU));
+    __asm volatile ("" ::: "memory");
+    PFIC->IENR[(uint32_t)SWD_USB_IRQn >> 5] = (1U << ((uint32_t)SWD_USB_IRQn & 0x1FU));
 }
 
-/* Gapless 2-byte-pipelined 32-bit SPI2 burst (used only at >=9 MHz where the entire
- * 4-byte burst takes 0.89..3.56 us; masks USBHS_IRQn without fence.i for 0% RX OVR).
+/* Gapless 2-byte-pipelined 32-bit SPI2 burst (used only at PCLK1/4 = 36 MHz where the
+ * entire 4-byte burst takes 0.89 us; masks active USB IRQ without fence.i for 0% RX OVR).
  * Always wait for BSY==0 before switching GPIOB->CFGHR away from AF_PP so the final
  * SCK edge finishes cleanly on CH32V30x SPI2. */
 SWD_ALWAYS_INLINE uint32_t swd_spi_rx_u32_fast(void)
@@ -433,7 +442,7 @@ void dap_phy_set_clock(uint32_t clock_hz)
 
     /* Keep GPIO ACK/TA/bit-bang SWCLK <= requested clock_hz across all speed tiers.
      * Base GPIO half-period overhead is ~6 cycles; each delay loop adds ~4 cycles. */
-    uint32_t half_cycles = SystemCoreClock / (2U * clock_hz);
+    uint32_t half_cycles = (SystemCoreClock / 2U) / clock_hz;
     s_delay_loops = (half_cycles > 6U) ? (((half_cycles - 6U) / 4U) + 1U) : 0U;
 }
 

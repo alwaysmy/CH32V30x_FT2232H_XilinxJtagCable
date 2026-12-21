@@ -638,3 +638,32 @@
     - 4 KiB Flash 无损擦/写/校验（`0x0800F000`, `-work-area-size 0`, `4 MHz` 与 `36 MHz`）：擦除→写入 `0xA55A1234` 填充 4096 B→回读校验 **4096/4096 B 100% 匹配**→擦除还原 **PASS**（耗时 `1.24 s`）。
   - `tests/bench_jtag_xsdb_stm32.py --mode concurrent`（100 轮 JTAG 1 KiB `0x39` BYPASS + SWD STM32G031 1 KiB SRAM 写读校验）：**`0.59~0.60 s` PASS（0 误码）**。
 
+### 21.5 STM32G031 长地线 9 MHz 故障复盘、短地线复测与 DAP 中断/PHY 加固（2026-12-22）
+- **9 MHz 与异步 SRAM Flash 故障定位（物理共地信号完整性）**：
+  - 此前 §19（2026-12-20）一直使用长地线且 9 MHz 曾全通；但板卡重新插拔走线变化后，长地线条件下稳定复现 `9.0 MHz` 单挡失步及 OpenOCD 异步 SRAM Flash 擦写超时（`1 / 2.25 / 4.5 / 18 / 36 MHz` 正常）。
+  - 经 `codex-astra-6.3-high` 独立审查 `App/User/dap/*` 与反汇编，并执行 6 组固件单变量 A/B 隔离实验（含 `PCLK1=72 MHz`、`s_delay_loops=0/1`、`swd_spi_wait_bsy()`、`swd_spi_rx_u32_fast()`、`PB13=10 MHz`、STM32G031 `HSIDIV=/2` 及 `500 kHz` 纯 GPIO Bit-Bang），确认非固件时序或总线逻辑缺陷，根因为长地线回流电感引起的 9 MHz 振铃叠加与 Flash 写入瞬态地弹。
+  - **换用短地线验证（固件零改动，`191511a`）**：`scripts/stm32/test_stm32g031_swd.py --serial XL1549C1W --mode all` **100% PASS**（`9000 kHz` pyOCD `422.4 / 359.6 / 350.9 KiB/s`、OpenOCD `444.988 / 443.936 KiB/s`、`36000 kHz` 异步 SRAM Flash 写 `36.070 KiB/s` / 校 `181.926 KiB/s`），追加连续 3 轮 `--mode flash` 亦 **3/3 PASS**。
+- **借鉴 GD32 `fa56991` 的 DAP 中断临界区与 PHY 卫生加固**：
+  - 核对确认 `App/User/usbd_ftdi/cherryusb_port.c` 在未定义 `CONFIG_USB_HS`（强制 USB-FS）时启用的是 `OTG_FS_IRQn`，而 `dap_transport_usb.c` 与 `dap_phy_ch32v30x.c` 原先硬编码仅屏蔽 `USBHS_IRQn`（且 CH32V307 `ftdi_mpsse.c` 已自带 `TXE` 先于 `BSY` 等待，无需补 GD32 `c4abb22` 的 SPI 轮询修复）。
+  - **`App/User/dap/dap_transport_usb.c`**：新增基于 QingKe V4F `0x800`（`gintenr`）保存/恢复的 `dap_usb_irq_lock()` / `dap_usb_irq_unlock()`（含 `fence.i` + 内存屏障），替换 `dap_transport_poll()` 中 5 处硬编码 `NVIC_DisableIRQ/EnableIRQ(USBHS_IRQn)`，支持嵌套安全且同时覆盖 USB-HS 与 USB-FS 构建。
+  - **`App/User/dap/dap_phy_ch32v30x.c`**：
+    1. `swd_usbhs_irq_mask()` / `swd_usbhs_irq_unmask()` 按 `CONFIG_USB_HS` 自动选择 `USBHS_IRQn` / `OTG_FS_IRQn` 并补充 `__asm volatile ("" ::: "memory")` 编译器屏障（36 MHz 热路径仍保持零 `fence.i`）。
+    2. `dap_phy_set_clock()` 将 `SystemCoreClock / (2U * clock_hz)` 改为 `(SystemCoreClock / 2U) / clock_hz`，防止主机传入极端 `clock_hz >= 0x80000000U` 时 32 位乘法溢出。
+    3. 同步修正 `swd_spi_rx_u32_fast()` 注释（仅在 `PCLK1/4 = 36 MHz` 启用）。
+  - **编译与实机回归结果（`App/build` USB-HS `34,984 B` 与 `App/build_fs` USB-FS 均 0 告警 0 错误，`XL1549C1W` 实机短地线）**：
+    - `scripts/stm32/test_stm32g031_swd.py --serial XL1549C1W --mode all`：**OVERALL PASS**
+      - pyOCD 扫频（6/6 PASS）：`9000 kHz` = SRAM `421.2 / 360.8 KiB/s`、Flash `360.7 KiB/s`；`36000 kHz` = SRAM **`969.1 / 716.3 KiB/s`**、Flash **`713.7 KiB/s`**。
+      - OpenOCD 扫频（6/6 PASS）：`9000 kHz` = load `444.346` / verify `166.632` / dump `445.813 KiB/s`；`36000 kHz` = load **`1333.333`** / verify `166.625` / dump **`1254.607 KiB/s`**。
+      - 36 MHz 非破坏异步 SRAM Flash（`0x0800F000`, 4 KiB）：写 `35.864 KiB/s` / 校 `173.875 KiB/s`，原空白态还原 **PASS**。
+    - `tests/bench_jtag_xsdb_stm32.py --sn 1549C1A --mode concurrent`（100 轮 JTAG 1 KiB `0x39` BYPASS + STM32G031 1 KiB SRAM 写读校验）：**`0.61 s` PASS（0 误码）**。
+    - `tests/test_usb_mpsse_suite.py`（T-USB-01~09 全项）：**ALL PASS**。
+
+### 21.6 真实 FT232H（Digilent HS2, `0x0403:0x6014`）同平台实测对照（2026-12-22）
+在同一块 `HelloFPGA-7020`（`XC7Z020`）目标板与同一套测试脚本/Vivado 2023.1.1 环境下，接入真实 **FT232H**（`Digilent USB Device`, SN `210251A08870`, `VID:PID=0x0403:0x6014`）与 **CH32V307 XLink**（`XL1549C1W`, `USB-HS + SPI1 36 MHz`）横向实测对比：
+
+| 测试项 | 真实 FT232H（Digilent HS2, `30 MHz`） | CH32V307 XLink（`USB-HS + SPI1 36 MHz`） | 对比结论 |
+|---|---|---|---|
+| **D2XX JTAG TX-Only (`0x19`, 16K / 32K)** | `3,231.1` / `3,242.9 KiB/s` | **`4,079.3` / `4,092.7 KiB/s`** | **XLink 领先 +26.2%**（SPI1 36 MHz 超频收益） |
+| **D2XX JTAG 全双工 (`0x39`, 16K / 32K 真实 BYPASS)** | `1,463.6` / `1,385.9 KiB/s`（30 MHz 下 HS2 电平转换器 `0x39` 采样偶发位错；15 MHz 0 误码为 `1,066.9` / `1,000.4 KiB/s`） | **`1,506.5` / `1,377.2 KiB/s`**（36 MHz 0 误码） | **持平至 +2.9%**，且 36 MHz 全双工 0 误码 |
+| **Vivado 4.05 MB Bitstream (`top.bit`, 30 MHz × 3 次)** | `1,239 / 1,242 / 1,382 ms`（最高 **`26.12 Mbps`**，`DONE=1, CRC_ERR=0`） | **`1,205 / 997 / 1,225 ms`**（最高 **`32.46 Mbps`**，`DONE=1, CRC_ERR=0`） | **XLink 平均快 ~12%，峰值领先 +24%** |
+| **Vivado `xsdb` 4 KiB OCM 读 (`6 / 10 / 15 / 30 MHz`)** | **`258.0 / 354.5 / 397.4 / 349.3 KiB/s`** | `118.5 / 116.0 / 129.4 / 137.1 KiB/s` | 约真 FT232H 的 `39%~46%`（硬件 MPSSE 状态机在密集短指令 RTT 上占优；真 FT232H 同样在 30 MHz 略低于 15 MHz） |

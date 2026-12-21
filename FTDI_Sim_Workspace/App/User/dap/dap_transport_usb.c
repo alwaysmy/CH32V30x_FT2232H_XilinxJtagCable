@@ -143,21 +143,37 @@ static void dap_try_arm_rx_locked(uint8_t busid, uint8_t out_ep)
     }
 }
 
+static inline uint32_t dap_usb_irq_lock(void)
+{
+    uint32_t gintenr;
+    __asm volatile ("csrr %0, 0x800" : "=r" (gintenr));
+    __asm volatile ("csrc 0x800, %0" : : "r" (0x88U) : "memory");
+    __asm volatile ("fence.i");
+    return gintenr;
+}
+
+static inline void dap_usb_irq_unlock(uint32_t gintenr)
+{
+    __asm volatile ("csrw 0x800, %0" : : "r" (gintenr) : "memory");
+}
+
 void dap_transport_poll(uint8_t busid, uint8_t in_ep, uint8_t out_ep)
 {
     if (s_reset_pending) {
-        NVIC_DisableIRQ(USBHS_IRQn);
+        uint32_t irq_state = dap_usb_irq_lock();
         s_reset_pending = 0U;
-        NVIC_EnableIRQ(USBHS_IRQn);
+        dap_usb_irq_unlock(irq_state);
         dap_core_reset();
         return;
     }
 
     /* Self-heal any previously deferred RX arm or queued TX kick independently of new RX. */
-    NVIC_DisableIRQ(USBHS_IRQn);
-    dap_try_kick_tx_locked(busid, in_ep);
-    dap_try_arm_rx_locked(busid, out_ep);
-    NVIC_EnableIRQ(USBHS_IRQn);
+    {
+        uint32_t irq_state = dap_usb_irq_lock();
+        dap_try_kick_tx_locked(busid, in_ep);
+        dap_try_arm_rx_locked(busid, out_ep);
+        dap_usb_irq_unlock(irq_state);
+    }
 
     /* Execute up to 2 queued packets per poll iteration and service UART between packets
      * so 3-interface full-load concurrency (JTAG + 6 Mbps UART + 36 MHz SWD) stays bounded. */
@@ -170,9 +186,9 @@ void dap_transport_poll(uint8_t busid, uint8_t in_ep, uint8_t out_ep)
         uint32_t tx_slot  = s_tx_head & DAP_RING_MASK;
         uint32_t resp_len = dap_core_execute(s_rx_buf[rx_slot], req_len, s_tx_buf[tx_slot], s_packet_size);
 
-        NVIC_DisableIRQ(USBHS_IRQn);
+        uint32_t irq_state = dap_usb_irq_lock();
         if (s_reset_pending || (s_session_gen != gen)) {
-            NVIC_EnableIRQ(USBHS_IRQn);
+            dap_usb_irq_unlock(irq_state);
             break;
         }
         s_rx_tail++;
@@ -182,7 +198,7 @@ void dap_transport_poll(uint8_t busid, uint8_t in_ep, uint8_t out_ep)
             s_tx_head++;
         }
         dap_try_kick_tx_locked(busid, in_ep);
-        NVIC_EnableIRQ(USBHS_IRQn);
+        dap_usb_irq_unlock(irq_state);
 
         if (cdc_uart_poll) {
             cdc_uart_poll(busid);
