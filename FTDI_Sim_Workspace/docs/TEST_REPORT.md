@@ -632,5 +632,9 @@
   - `tests/bench_jtag_xsdb_stm32.py --sn 1549C1A --mode xsdb`：`6 / 10 / 15 / 30 MHz` = **`118.5 / 116.0 / 129.4 / 137.1 KiB/s`**（全挡位 0 误码，30 MHz 仍为优化前 `53.0 KiB/s` 的 **2.59×**）。
   - **Vivado 2023.1.1 实机 Bitstream + VIO + ILA（`tests/vivado_xlink_36m_ilavio.tcl`, 30 MHz / SPI1 36 MHz）**：4.05 MB `top.bit` 连续 3 次烧录 **`1,205 / 997 / 1,225 ms`（最高 `32.46 Mbps`）**，`DONE=1, CRC_ERR=0`；VIO 写读 `a5/3c/f0/5a` 全匹配；ILA 1024 点触发上传 `23,494 B` **PASS**。
   - **Zynq-7020 JTAG QSPI Flash 擦/写/读/校验（`tests/test_zynq_qspi_jtag.tcl`, 30 MHz / SPI1 36 MHz）**：识别板载 `W25Q256JV`（JEDEC `0xEF 0x40 0x19`），对高地址安全扇区 `0x00FFF000`（4 KiB）执行备份（`1,423 ms`）→ 扇区擦除（`48 ms`）+ 查空 **PASS** → 16 页编程（`1,472 ms`）+ 全量回读（`1,294 ms`）1024/1024 字逐字校验 **PASS** → 原扇区无损恢复。
-  - `tests/bench_jtag_xsdb_stm32.py --mode concurrent`（100 轮 JTAG 1 KiB `0x39` BYPASS + SWD STM32G031 1 KiB SRAM 写读校验）：**`0.59 s` PASS（0 误码）**。
+  - **STM32G031 SWD 扫频与 Flash 擦/写/读/校验（`XL1549C1W`, `SPI2` 双线 36 MHz）**：
+    - 目标识别：`DPIDR = 0x0BC11477`、`CPUID = 0x410CC601`（STM32G03x Rev Z, 64 KiB Flash）**PASS**。
+    - pyOCD 36 MHz：4 KiB SRAM 写 **`949.2~962.6 KiB/s`** / 读 **`678.1~729.0 KiB/s`**，64 KiB Flash 读 **`696.7~709.9 KiB/s`**；OpenOCD 36 MHz：4 KiB SRAM 写 **`1,000.5 KiB/s`**，64 KiB Flash 读 **`1,253.0~1,254.1 KiB/s`**（`1 / 2.25 / 4.5 / 18 / 36 MHz` 均 PASS；本次重插接线仅 `9.0 MHz` 单挡受飞线谐振/接触影响失败）。
+    - 4 KiB Flash 无损擦/写/校验（`0x0800F000`, `-work-area-size 0`, `4 MHz` 与 `36 MHz`）：擦除→写入 `0xA55A1234` 填充 4096 B→回读校验 **4096/4096 B 100% 匹配**→擦除还原 **PASS**（耗时 `1.24 s`）。
+  - `tests/bench_jtag_xsdb_stm32.py --mode concurrent`（100 轮 JTAG 1 KiB `0x39` BYPASS + SWD STM32G031 1 KiB SRAM 写读校验）：**`0.59~0.60 s` PASS（0 误码）**。
 
