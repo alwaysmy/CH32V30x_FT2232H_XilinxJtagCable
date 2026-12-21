@@ -616,7 +616,7 @@
 测试完毕 `XL1549C1W` 已保持刷入最新加固后 `USB-HS` 生产固件（`34,816 B`）。
 
 ### 21.4 GPT 对抗代码审计与加固回归（`App/User/usbd_ftdi/ftdi_mpsse.c`）
-针对提交 `319507f` 的 `0x4B` 连续 `TMS=0` 合并与短包 SPI1 轮询改动，由独立审计模型（`codex-astra-6.3-high`）完成逐行源码与 `.lst` 反汇编审计，共识别 **3 High / 4 Medium / 2 Low**。其中 **H1 / H2 / M1 / M2 / M3 / M4 / L1** 共 7 项已全部落地修复并实机回归通过（**H3** 涉及 `30 MHz -> 36 MHz` 性能分频表策略，暂维持现有性能挡位待确认）：
+针对提交 `319507f` 的 `0x4B` 连续 `TMS=0` 合并与短包 SPI1 轮询改动，由独立审计模型（`codex-astra-6.3-high`）完成逐行源码与 `.lst` 反汇编审计，共识别 **3 High / 4 Medium / 2 Low**。其中 **H1 / H2 / M1 / M2 / M3 / M4 / L1** 共 7 项已全部落地修复并实机回归通过；**H3**（`30 MHz -> 36 MHz` 性能分频表）经确认按设计**保留超频性能表**，不强制限频：
 
 - **H1（低速短包 SPI 轮询饿死 6 Mbps UART RX DMA）**：`len <= 16 B` 直轮询路径增加 `spi1_prescaler <= SPI_BaudRatePrescaler_16`（`>= 9 MHz`）门限；`<= 4.5 MHz` 低速短包回退至 DMA + `cdc_uart_poll(0)` 路径，消除极端 500 kHz 连发 169×16 B 耗时 38.5 ms 溢出 8 KiB UART 环形缓冲的风险。
 - **H2（未校验 `adbus_dir` 强切 SPI AF/输出）**：`0x4B` 内联快路径增加 `(adbus_dir & 0x0BU) == 0x0BU` 校验；`MPSSE_TRANSMIT_BYTES` 与 `0x8F` SPI 入口分别按需校验 `0x03U`（写 TDI）或 `0x01U`（仅 TCK）。
@@ -630,5 +630,7 @@
   - GPT 审计边界用例专项验证（M4 TDI 静态保持 `0xD6`/`0xD4`、M1 非法长度 `0x07` 同步 `fa aa`、H2 输入方向保护 `fa ab`、H1 低速 500 kHz 169×16 B `0x8F` 耗时 `38.9 ms` 同步 `fa aa`）：**ALL PASS**。
   - `tests/bench_jtag_xsdb_stm32.py --sn 1549C1A --mode d2xx`：16 KiB `TX(0x19)=4,079.3 KiB/s` / `FD(0x39)=1,506.5 KiB/s`，32 KiB `TX(0x19)=4,092.7 KiB/s` / `FD(0x39)=1,377.2 KiB/s`。
   - `tests/bench_jtag_xsdb_stm32.py --sn 1549C1A --mode xsdb`：`6 / 10 / 15 / 30 MHz` = **`118.5 / 116.0 / 129.4 / 137.1 KiB/s`**（全挡位 0 误码，30 MHz 仍为优化前 `53.0 KiB/s` 的 **2.59×**）。
+  - **Vivado 2023.1.1 实机 Bitstream + VIO + ILA（`tests/vivado_xlink_36m_ilavio.tcl`, 30 MHz / SPI1 36 MHz）**：4.05 MB `top.bit` 连续 3 次烧录 **`1,205 / 997 / 1,225 ms`（最高 `32.46 Mbps`）**，`DONE=1, CRC_ERR=0`；VIO 写读 `a5/3c/f0/5a` 全匹配；ILA 1024 点触发上传 `23,494 B` **PASS**。
+  - **Zynq-7020 JTAG QSPI Flash 擦/写/读/校验（`tests/test_zynq_qspi_jtag.tcl`, 30 MHz / SPI1 36 MHz）**：识别板载 `W25Q256JV`（JEDEC `0xEF 0x40 0x19`），对高地址安全扇区 `0x00FFF000`（4 KiB）执行备份（`1,423 ms`）→ 扇区擦除（`48 ms`）+ 查空 **PASS** → 16 页编程（`1,472 ms`）+ 全量回读（`1,294 ms`）1024/1024 字逐字校验 **PASS** → 原扇区无损恢复。
   - `tests/bench_jtag_xsdb_stm32.py --mode concurrent`（100 轮 JTAG 1 KiB `0x39` BYPASS + SWD STM32G031 1 KiB SRAM 写读校验）：**`0.59 s` PASS（0 误码）**。
 
