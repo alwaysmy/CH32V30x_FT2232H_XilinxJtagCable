@@ -613,4 +613,22 @@
 | **D2XX 16 KiB 真实 BYPASS (`0x19` / `0x39`)** | `4,086.0 / 1,552.1 KiB/s` | **`4,081.4 / 1,561.7 KiB/s`** | 持平（零回归） |
 | **100 轮 JTAG+SWD 真并发压测** | `0.58 s` PASS | **`0.59 s` PASS (0 误码)** | 全通 |
 
-测试完毕 `XL1549C1W` 已保持刷入上述最新 `USB-HS` 生产固件（`34,856 B`）。
+测试完毕 `XL1549C1W` 已保持刷入最新加固后 `USB-HS` 生产固件（`34,816 B`）。
+
+### 21.4 GPT 对抗代码审计与加固回归（`App/User/usbd_ftdi/ftdi_mpsse.c`）
+针对提交 `319507f` 的 `0x4B` 连续 `TMS=0` 合并与短包 SPI1 轮询改动，由独立审计模型（`codex-astra-6.3-high`）完成逐行源码与 `.lst` 反汇编审计，共识别 **3 High / 4 Medium / 2 Low**。其中 **H1 / H2 / M1 / M2 / M3 / M4 / L1** 共 7 项已全部落地修复并实机回归通过（**H3** 涉及 `30 MHz -> 36 MHz` 性能分频表策略，暂维持现有性能挡位待确认）：
+
+- **H1（低速短包 SPI 轮询饿死 6 Mbps UART RX DMA）**：`len <= 16 B` 直轮询路径增加 `spi1_prescaler <= SPI_BaudRatePrescaler_16`（`>= 9 MHz`）门限；`<= 4.5 MHz` 低速短包回退至 DMA + `cdc_uart_poll(0)` 路径，消除极端 500 kHz 连发 169×16 B 耗时 38.5 ms 溢出 8 KiB UART 环形缓冲的风险。
+- **H2（未校验 `adbus_dir` 强切 SPI AF/输出）**：`0x4B` 内联快路径增加 `(adbus_dir & 0x0BU) == 0x0BU` 校验；`MPSSE_TRANSMIT_BYTES` 与 `0x8F` SPI 入口分别按需校验 `0x03U`（写 TDI）或 `0x01U`（仅 TCK）。
+- **M1（非法 TMS 长度 `> 6` 时 bit7 TDI 泄露至 TMS 且快慢路径不一致）**：快路径入口与合并前瞻均校验 `len <= 6U`；快慢路径统一 `wdata & 0x7FU`，彻底杜绝非法长度触发差异或泄露。
+- **M2（`nops == 0` 背靠背 `BCR->BSHR` 缺少建立时间余量）**：在 30 MHz 位翻转分支插入 `2 + 1` 个 `nop`，确保 `TCK` 低脉宽与 `TMS` 建立时间余量（单次 `xsdb` 30 MHz 实测 `127.6–137.1 KiB/s`，仍较优化前 `53.0 KiB/s` 提升 **2.4–2.6×**）。
+- **M3（`USE_HWSPI == 0` 构建下 `tck_fast_nops` 未更新）**：将 `tck_fast_nops` 计算移出 `#if USE_HWSPI == 1`，在 `jtag_set_delay()` 中无条件同步。
+- **M4（`0x4B` 合并期间切 PA7/TDI 为 SPI MOSI 复用引入毛刺 + 边沿顺序）**：新增 `JTAG_SPI_SCK_TO_AF()` / `JTAG_SPI_SCK_TO_IO()` 与 `sck_only` 参数，`0x4B` `TMS=0` 合并、纯读与 `0x8F` 仅将 SCK 切至 SPI AF，**TDI 全程保持静态 GPIO 推挽输出零毛刺**；同时在拉低 `TMS` 前先拉低 `TCK`。
+- **L1（`CTLR2 = 0` 前置）**：移至 `SPE = 1` 使能之前，避免依赖上次调用状态。
+- **全量实机回归结果（`XL1549C1W`, `34,816 B`, 0 告警 0 错误）**：
+  - `tests/test_usb_mpsse_suite.py`（T-USB-01~09 全项协议/边界/回环/GPIO/延迟定时器/复位）：**ALL PASS**。
+  - GPT 审计边界用例专项验证（M4 TDI 静态保持 `0xD6`/`0xD4`、M1 非法长度 `0x07` 同步 `fa aa`、H2 输入方向保护 `fa ab`、H1 低速 500 kHz 169×16 B `0x8F` 耗时 `38.9 ms` 同步 `fa aa`）：**ALL PASS**。
+  - `tests/bench_jtag_xsdb_stm32.py --sn 1549C1A --mode d2xx`：16 KiB `TX(0x19)=4,079.3 KiB/s` / `FD(0x39)=1,506.5 KiB/s`，32 KiB `TX(0x19)=4,092.7 KiB/s` / `FD(0x39)=1,377.2 KiB/s`。
+  - `tests/bench_jtag_xsdb_stm32.py --sn 1549C1A --mode xsdb`：`6 / 10 / 15 / 30 MHz` = **`118.5 / 116.0 / 129.4 / 137.1 KiB/s`**（全挡位 0 误码，30 MHz 仍为优化前 `53.0 KiB/s` 的 **2.59×**）。
+  - `tests/bench_jtag_xsdb_stm32.py --mode concurrent`（100 轮 JTAG 1 KiB `0x39` BYPASS + SWD STM32G031 1 KiB SRAM 写读校验）：**`0.59 s` PASS（0 误码）**。
+
