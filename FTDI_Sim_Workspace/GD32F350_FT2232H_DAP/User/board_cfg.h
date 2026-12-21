@@ -37,13 +37,13 @@
 #endif
 
 /* GD32F350 系统主频配置 (MHz) — 可直接在此修改，也支持 CMake `-DGD32_SYSCLK_MHZ=...` 覆盖:
- *   96  : 默认官方规格 (HXTAL 8M x12, USBFS=PLL/2   = 48MHz, SPI0 最高 24.0 MHz)
- *   120 : 轻度超频甜点 (HXTAL 8M x15, USBFS=PLL/2.5 = 48MHz, SPI0 精确 30.0 MHz)
+ *   96  : 官方规格     (HXTAL 8M x12, USBFS=PLL/2   = 48MHz, SPI0 最高 24.0 MHz)
+ *   120 : 默认甜点主频 (HXTAL 8M x15, USBFS=PLL/2.5 = 48MHz, SPI0 精确 30.0 MHz)
  *   144 : 中度超频     (HXTAL 8M x18, USBFS=PLL/3   = 48MHz, SPI0 18.0/36.0 MHz)
  *   168 : 高频超频     (HXTAL 8M x21, USBFS=PLL/3.5 = 48MHz, SPI0 21.0/42.0 MHz)
  */
 #ifndef GD32_SYSCLK_MHZ
-#define GD32_SYSCLK_MHZ        96U
+#define GD32_SYSCLK_MHZ        120U
 #endif
 
 /* Unified GD32F350G8 QFN28-safe pinout:
