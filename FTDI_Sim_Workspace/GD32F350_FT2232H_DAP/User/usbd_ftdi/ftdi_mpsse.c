@@ -674,30 +674,34 @@ static uint8_t delay_6M[6] = {1, 5, 8, 12, 16, 20};
 static uint8_t delay_30M[16] = {1, 1, 1, 1, 1, 2, 3, 4, 4, 5, 6, 7, 8, 8, 8, 9};
 
 #if (USE_HWSPI == 1) && defined(BOARD_GD32F350G8)
-/* GD32F350G8 SPI0 硬件加速: PA5=SCK(AF0), PA6=MISO(AF0), PA7=MOSI(AF0), APB2=96MHz */
+/* GD32F350G8 SPI0 硬件加速: PA5=SCK(AF0), PA6=MISO(AF0), PA7=MOSI(AF0), APB2=SystemCoreClock */
 static uint8_t spi_rx_buf[128];
-static uint32_t spi1_prescaler = SPI_PSC_8; /* 默认 12 MHz (96MHz / 8) */
+static uint32_t spi1_prescaler = SPI_PSC_8;
 static uint8_t spi1_hw_ready = 1;
 
 static void spi1_update_prescaler(int div)
 {
 	uint32_t base_hz = (m_ctrl & CTRL_DIV5) ? 6000000U : 30000000U;
 	uint32_t req_hz = base_hz / (uint32_t)(1 + div);
+	uint32_t pclk = SystemCoreClock;
+	if (req_hz > 30000000U) {
+		req_hz = 30000000U;
+	}
 	spi1_hw_ready = 1;
-	if (req_hz >= 24000000U) {
-		spi1_prescaler = SPI_PSC_4;   /* 24 MHz (@96MHz) */
-	} else if (req_hz >= 12000000U) {
-		spi1_prescaler = SPI_PSC_8;   /* 12 MHz */
-	} else if (req_hz >= 6000000U) {
-		spi1_prescaler = SPI_PSC_16;  /* 6 MHz */
-	} else if (req_hz >= 3000000U) {
-		spi1_prescaler = SPI_PSC_32;  /* 3 MHz */
-	} else if (req_hz >= 1500000U) {
-		spi1_prescaler = SPI_PSC_64;  /* 1.5 MHz */
-	} else if (req_hz >= 750000U) {
-		spi1_prescaler = SPI_PSC_128; /* 750 kHz */
-	} else if (req_hz >= 375000U) {
-		spi1_prescaler = SPI_PSC_256; /* 375 kHz */
+	if ((pclk / 4U) <= req_hz) {
+		spi1_prescaler = SPI_PSC_4;   /* 24M@96M, 30M@120M */
+	} else if ((pclk / 8U) <= req_hz) {
+		spi1_prescaler = SPI_PSC_8;   /* 12M@96M, 15M@120M, 18M@144M, 21M@168M */
+	} else if ((pclk / 16U) <= req_hz) {
+		spi1_prescaler = SPI_PSC_16;  /* 6M@96M, 7.5M@120M */
+	} else if ((pclk / 32U) <= req_hz) {
+		spi1_prescaler = SPI_PSC_32;  /* 3M@96M, 3.75M@120M */
+	} else if ((pclk / 64U) <= req_hz) {
+		spi1_prescaler = SPI_PSC_64;  /* 1.5M@96M, 1.875M@120M */
+	} else if ((pclk / 128U) <= req_hz) {
+		spi1_prescaler = SPI_PSC_128; /* 750k@96M */
+	} else if ((pclk / 256U) <= req_hz) {
+		spi1_prescaler = SPI_PSC_256; /* 375k@96M */
 	} else {
 		spi1_hw_ready = 0; /* 超低频回退 Bit-Bang */
 	}
@@ -705,10 +709,11 @@ static void spi1_update_prescaler(int div)
 
 static void spi1_dma_burst(const uint8_t *tx_buf, uint8_t *rx_buf, uint16_t len, uint8_t lsb_first)
 {
+	if (len == 0U) {
+		return;
+	}
 	/* 1. 先配置并使能 SPI0 (保持 PA5/PA7 为 GPIO 且 TCK=0，消除切引脚毛刺) */
 	GPIO_BC(GPIOA) = (1UL << GPIO_TCK);
-	SPI_CTL0(SPI0) = 0;
-	SPI_CTL1(SPI0) = 0;
 	SPI_CTL0(SPI0) = SPI_MASTER | SPI_TRANSMODE_FULLDUPLEX | SPI_FRAMESIZE_8BIT |
 	                 SPI_CK_PL_LOW_PH_1EDGE | SPI_NSS_SOFT | SPI_CTL0_SWNSS |
 	                 spi1_prescaler | (lsb_first ? SPI_ENDIAN_LSB : SPI_ENDIAN_MSB);
@@ -716,30 +721,33 @@ static void spi1_dma_burst(const uint8_t *tx_buf, uint8_t *rx_buf, uint16_t len,
 	(void)SPI_STAT(SPI0);
 	SPI_CTL0(SPI0) |= SPI_CTL0_SPIEN;
 
-	/* 2. PA5(SCK)/PA6(MISO)/PA7(MOSI) 切 AF0 */
-	gpio_af_set(GPIOA, GPIO_AF_0, GPIO_PIN_5 | GPIO_PIN_6 | GPIO_PIN_7);
-	gpio_mode_set(GPIOA, GPIO_MODE_AF, GPIO_PUPD_NONE, GPIO_PIN_5 | GPIO_PIN_7);
-	gpio_output_options_set(GPIOA, GPIO_OTYPE_PP, GPIO_OSPEED_50MHZ, GPIO_PIN_5 | GPIO_PIN_7);
-	gpio_mode_set(GPIOA, GPIO_MODE_AF, GPIO_PUPD_PULLUP, GPIO_PIN_6);
+	/* 2. 单寄存器切换 PA5/PA6/PA7 -> AF0 (AFSEL/OSPEED/PUPD 已在初始化阶段预配) */
+	GPIO_CTL(GPIOA) = (GPIO_CTL(GPIOA) & ~0x0000FC00U) | 0x0000A800U;
 
-	/* 3. 全双工字节轮询突发 (96 MHz Cortex-M4 零额外 DMA RAM 占用) */
-	for (uint16_t i = 0; i < len; i++) {
-		uint8_t out_b = tx_buf ? tx_buf[i] : 0xFFU;
-		while ((SPI_STAT(SPI0) & SPI_STAT_TBE) == 0U) {}
-		SPI_DATA(SPI0) = out_b;
-		while ((SPI_STAT(SPI0) & SPI_STAT_RBNE) == 0U) {}
-		uint8_t in_b = (uint8_t)SPI_DATA(SPI0);
-		if (rx_buf != NULL) {
-			rx_buf[i] = in_b;
+	/* 3. TX-only 无缝流水；全双工单字节在途（杜绝 USBFS ISR 抢占触发 SPI RXORERR 死锁） */
+	if (rx_buf == NULL) {
+		for (uint16_t i = 0; i < len; i++) {
+			uint8_t out_b = tx_buf ? tx_buf[i] : 0x00U;
+			while ((SPI_STAT(SPI0) & SPI_STAT_TBE) == 0U) {}
+			SPI_DATA(SPI0) = out_b;
 		}
+		while ((SPI_STAT(SPI0) & SPI_STAT_TRANS) != 0U) {}
+		(void)SPI_DATA(SPI0);
+		(void)SPI_STAT(SPI0);
+	} else {
+		for (uint16_t i = 0; i < len; i++) {
+			uint8_t out_b = tx_buf ? tx_buf[i] : 0xFFU;
+			while ((SPI_STAT(SPI0) & SPI_STAT_TBE) == 0U) {}
+			SPI_DATA(SPI0) = out_b;
+			while ((SPI_STAT(SPI0) & SPI_STAT_RBNE) == 0U) {}
+			rx_buf[i] = (uint8_t)SPI_DATA(SPI0);
+		}
+		while ((SPI_STAT(SPI0) & SPI_STAT_TRANS) != 0U) {}
 	}
-	while ((SPI_STAT(SPI0) & SPI_STAT_TRANS) != 0U) {}
 
-	/* 4. 先切回 GPIO (TCK=0) 再关 SPI0 */
+	/* 4. 单寄存器切回 GPIO (PA5/PA7=OUT, PA6=IN, TCK=0) 再关 SPI0 */
 	GPIO_BC(GPIOA) = (1UL << GPIO_TCK);
-	gpio_mode_set(GPIOA, GPIO_MODE_OUTPUT, GPIO_PUPD_NONE, GPIO_PIN_5 | GPIO_PIN_7);
-	gpio_output_options_set(GPIOA, GPIO_OTYPE_PP, GPIO_OSPEED_50MHZ, GPIO_PIN_5 | GPIO_PIN_7);
-	gpio_mode_set(GPIOA, GPIO_MODE_INPUT, GPIO_PUPD_PULLUP, GPIO_PIN_6);
+	GPIO_CTL(GPIOA) = (GPIO_CTL(GPIOA) & ~0x0000FC00U) | 0x00004400U;
 	SPI_CTL0(SPI0) &= ~SPI_CTL0_SPIEN;
 }
 #elif (USE_HWSPI == 1) && (defined(JTAGATSPI1) || defined(JTAGATSPI3))
@@ -1339,6 +1347,22 @@ int mpsse_execute(uint8_t *req, int req_size)
 				extern void cdc_uart_poll(uint8_t busid);
 #endif
 				int aborted = 0;
+#if (USE_HWSPI == 1) && defined(BOARD_GD32F350G8)
+				if (spi1_hw_ready && (m_cmd == MPSSE_CLK_N_BYTE_NO_DATA)) {
+					int rem = m_len;
+					while (rem > 0) {
+						uint16_t chunk = (rem > 64) ? 64U : (uint16_t)rem;
+						spi1_dma_burst(NULL, NULL, chunk, 1U);
+						rem -= (int)chunk;
+						soft_timer_task();
+						ftdi_timer_handle();
+						if (ftdi_jtag_ctrl_pending()) {
+							aborted = 1;
+							break;
+						}
+					}
+				} else
+#endif
 				for(int i=0; i<8*m_len; i++){
 					if ((i & 31) == 0) {
 						soft_timer_task();

@@ -96,7 +96,7 @@ def run_bypass_sweep():
         chunk_sz = 1024
         chunks = 16
         payload = bytes((i * 73 + 19) & 0xFF for i in range(chunk_sz))
-        for freq in (1_000_000, 3_000_000, 6_000_000, 12_000_000, 24_000_000):
+        for freq in (1_000_000, 3_000_000, 6_000_000, 12_000_000, 15_000_000, 24_000_000, 30_000_000):
             enter_bypass_shift_dr(h, freq)
             # Send 16 x 1 KiB full-duplex (0x39: -ve out, +ve in, LSB first)
             hdr = bytes([0x39, (chunk_sz - 1) & 0xFF, ((chunk_sz - 1) >> 8) & 0xFF])

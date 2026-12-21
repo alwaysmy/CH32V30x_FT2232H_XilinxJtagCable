@@ -146,11 +146,55 @@ void dwc2_get_user_params(uint32_t reg_base, struct dwc2_user_params *params)
     params->total_fifo_size           = 320;
 }
 
+static void gd32_clock_apply_profile(void)
+{
+#if (GD32_SYSCLK_MHZ == 120U) || (GD32_SYSCLK_MHZ == 144U) || (GD32_SYSCLK_MHZ == 168U)
+    /* 1. 先切回 IRC8M 再重配 PLL (HXTAL 8 MHz 已在 SystemInit 启振) */
+    RCU_CTL0 |= RCU_CTL0_IRC8MEN;
+    while ((RCU_CTL0 & RCU_CTL0_IRC8MSTB) == 0U) {}
+
+    RCU_CFG0 = (RCU_CFG0 & ~RCU_CFG0_SCS) | RCU_CKSYSSRC_IRC8M;
+    while ((RCU_CFG0 & RCU_CFG0_SCSS) != RCU_SCSS_IRC8M) {}
+
+    RCU_CTL0 &= ~RCU_CTL0_PLLEN;
+    while ((RCU_CTL0 & RCU_CTL0_PLLSTB) != 0U) {}
+
+    /* 2. 配置 PLL = HXTAL (8 MHz) * MUL (15->120M / 18->144M / 21->168M) */
+    RCU_CFG0 &= ~(RCU_CFG0_PLLSEL | RCU_CFG0_PLLMF | RCU_CFG0_PLLMF4 | RCU_CFG0_PLLDV);
+    RCU_CFG1 &= ~(RCU_CFG1_PREDV | RCU_CFG1_PLLMF5 | RCU_CFG1_PLLPRESEL);
+    RCU_CFG1 |= RCU_PLLPRESEL_HXTAL;
+#if (GD32_SYSCLK_MHZ == 120U)
+    RCU_CFG0 |= (RCU_PLLSRC_HXTAL_IRC48M | RCU_PLL_MUL15);
+#elif (GD32_SYSCLK_MHZ == 144U)
+    RCU_CFG0 |= (RCU_PLLSRC_HXTAL_IRC48M | RCU_PLL_MUL18);
+#elif (GD32_SYSCLK_MHZ == 168U)
+    RCU_CFG0 |= (RCU_PLLSRC_HXTAL_IRC48M | RCU_PLL_MUL21);
+#endif
+
+    RCU_CTL0 |= RCU_CTL0_PLLEN;
+    while ((RCU_CTL0 & RCU_CTL0_PLLSTB) == 0U) {}
+
+    RCU_CFG0 = (RCU_CFG0 & ~RCU_CFG0_SCS) | RCU_CKSYSSRC_PLL;
+    while ((RCU_CFG0 & RCU_CFG0_SCSS) != RCU_SCSS_PLL) {}
+#elif (GD32_SYSCLK_MHZ != 96U)
+#error "Unsupported GD32_SYSCLK_MHZ (supported: 96, 120, 144, 168)"
+#endif
+    SystemCoreClock = (uint32_t)(GD32_SYSCLK_MHZ * 1000000U);
+}
+
 void usb_dc_low_level_init(uint8_t busid)
 {
     (void)busid;
-    /* 96 MHz PLL / 2 = 48 MHz USBFS 时钟 */
+    /* 按当前 PLL 主频选择精确 48.000 MHz USBFS 分频 */
+#if (GD32_SYSCLK_MHZ == 96U)
     rcu_usbfs_clock_config(RCU_USBFS_CKPLL_DIV2);
+#elif (GD32_SYSCLK_MHZ == 120U)
+    rcu_usbfs_clock_config(RCU_USBFS_CKPLL_DIV2_5);
+#elif (GD32_SYSCLK_MHZ == 144U)
+    rcu_usbfs_clock_config(RCU_USBFS_CKPLL_DIV3);
+#elif (GD32_SYSCLK_MHZ == 168U)
+    rcu_usbfs_clock_config(RCU_USBFS_CKPLL_DIV3_5);
+#endif
     rcu_periph_clock_enable(RCU_USBFS);
     /* PA11/PA12 保持复位浮空态，不要配置为 AF */
     nvic_priority_group_set(NVIC_PRIGROUP_PRE2_SUB2);
@@ -199,7 +243,7 @@ extern void ftdi_poll_pending_reset(void);
 
 int main(void)
 {
-    SystemCoreClockUpdate();
+    gd32_clock_apply_profile();
     rcu_periph_clock_enable(RCU_GPIOA);
     rcu_periph_clock_enable(RCU_GPIOB);
     rcu_periph_clock_enable(RCU_SPI0);
@@ -207,6 +251,10 @@ int main(void)
     reset_timer();
     led_status_init();
     jtag_setup();
+    /* 预配 PA5/PA6/PA7 的 AF0、50MHz 速度与 PA6 上拉，后续 SPI0 突发仅切 GPIO_CTL */
+    gpio_af_set(GPIOA, GPIO_AF_0, GPIO_PIN_5 | GPIO_PIN_6 | GPIO_PIN_7);
+    gpio_output_options_set(GPIOA, GPIO_OTYPE_PP, GPIO_OSPEED_50MHZ, GPIO_PIN_5 | GPIO_PIN_7);
+    gpio_mode_set(GPIOA, GPIO_MODE_INPUT, GPIO_PUPD_PULLUP, GPIO_PIN_6);
 
     ftdev_init();
     usb_dc_user_init(0, USBFS_REG_BASE);
