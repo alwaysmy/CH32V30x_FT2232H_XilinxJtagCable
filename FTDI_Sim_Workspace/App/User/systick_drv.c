@@ -9,5 +9,12 @@ void systick_init()
 }
 u64 systick_get()
 {
-    return SysTick->CNT; // This register is 64Bit //TODO:注意是否实际上是读两次32bit寄存器
+    volatile uint32_t *cnt32 = (volatile uint32_t *)&SysTick->CNT;
+    uint32_t hi1, lo, hi2;
+    do {
+        hi1 = cnt32[1];
+        lo  = cnt32[0];
+        hi2 = cnt32[1];
+    } while (hi1 != hi2);
+    return ((u64)hi1 << 32) | lo;
 }

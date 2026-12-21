@@ -518,6 +518,8 @@ u8 (*jtag_trans_func)(u8 data, u16 bcnt, u16 delay);
 
 int jtag_delay_value = 0;
 
+static void jtag_set_delay(int div);
+
 void mpsse_reset(void)
 {
 	m_state = MPSSE_IDLE;
@@ -532,6 +534,7 @@ void mpsse_reset(void)
 	acbus_val = 0xFF;
 	acbus_dir = 0x00;
 	release_ext_mpsse_pins();
+	jtag_set_delay(0);
 }
 
 // freq = 6M/(1+div);
@@ -1140,7 +1143,6 @@ int mpsse_execute(uint8_t *req, int req_size)
 				MPSSE_DEBUG("TCK_TOUT\n");
 				m_len = (m_buf[1]<<8) | m_buf[0];
 				m_len += 1;
-				//TODO:对于8F指令，使用SPI优化发送字节
 				extern void soft_timer_task(void);
 				extern void ftdi_timer_handle(void);
 				extern int ftdi_jtag_ctrl_pending(void);
@@ -1148,6 +1150,32 @@ int mpsse_execute(uint8_t *req, int req_size)
 				extern void cdc_uart_poll(uint8_t busid);
 #endif
 				int aborted = 0;
+#if (USE_HWSPI == 1) && (defined(JTAGATSPI1) || defined(JTAGATSPI3))
+				if (spi1_hw_ready) {
+					int rem = m_len;
+					while (rem > 0) {
+						uint16_t chunk = (rem > 512) ? 512U : (uint16_t)rem;
+						spi1_dma_burst(NULL, NULL, chunk, 1);
+						rem -= chunk;
+						if (rem > 0) {
+							soft_timer_task();
+							ftdi_timer_handle();
+#if (FTDI_DEV != FT232H)
+							cdc_uart_poll(0);
+#endif
+							if (ftdi_jtag_ctrl_pending()) {
+								aborted = 1;
+								break;
+							}
+						}
+					}
+					m_state = MPSSE_IDLE;
+					if (aborted) {
+						return req_size;
+					}
+					break;
+				}
+#endif
 				for(int i=0; i<8*m_len; i++){
 					if ((i & 31) == 0) {
 						soft_timer_task();

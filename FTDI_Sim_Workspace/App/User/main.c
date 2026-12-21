@@ -35,7 +35,7 @@
 /* Global define */
 #define PIN_LED_OUT( d )          if( d ) GPIOC->BSHR = GPIO_Pin_8; else GPIOC->BCR = GPIO_Pin_8; 
 /* Global Variable */
-u64 time_ms = 0;  //如果用32位，这个绝对时间会在连续运行49.7天后溢出
+volatile u64 time_ms = 0;  //如果用32位，这个绝对时间会在连续运行49.7天后溢出
 //虽然这也就是会导致一次超时发送，如果有多个FTDI设备，每个超时时间不同，也无法直接在超时的时候清0，这里直接改成64位
 // u32 delta_runtime_ms=0;
 static u64 last_tcnt;
@@ -48,7 +48,14 @@ void reset_timer(void)
 }
 static inline u64 get_timer(void)
 {
-	return SysTick->CNT;
+	volatile uint32_t *cnt32 = (volatile uint32_t *)&SysTick->CNT;
+	uint32_t hi1, lo, hi2;
+	do {
+		hi1 = cnt32[1];
+		lo  = cnt32[0];
+		hi2 = cnt32[1];
+	} while (hi1 != hi2);
+	return ((u64)hi1 << 32) | lo;
 }
 void soft_timer_task(void)
 {

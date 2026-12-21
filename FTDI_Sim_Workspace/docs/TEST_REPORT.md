@@ -100,8 +100,8 @@
 | 测试项目 | 载荷 / 条件 | 实测耗时 / 吞吐 | 状态与说明 |
 |---|---|---|---|
 | **Vivado 4.05 MB `.bit` 烧录** | `top.bit` (4,045,665 B), 36 MHz SPI1+DMA | **4,464 ~ 4,973 ms (~6.51 ~ 7.25 Mbps, ~906 KB/s)** | **PASS**（连续 3 次 `DONE=1, CRC_ERR=0`，VIO + ILA 全通过；对比 HS 为 1,101 ms / 29.40 Mbps） |
-| **D2XX JTAG 纯写入突发** | 256 KB (`0x19` 32 KB 分块) | **273.8 ms -> 7.66 Mbps (934.9 KB/s)** | **PASS**（已接近 USB 1.1 FS Bulk ~950 KB/s 理论上限） |
-| **D2XX JTAG 全双工读写** | 64 KB 内部环回 (`0x84` + `0x39`) | **239.6 ms -> 2.19 Mbps (267.1 KB/s)** | **PASS**（0 误码） |
+| **D2XX JTAG 纯写入突发** | 256 KB (`0x19` 32 KB 分块) | **273.8 ms -> 7.66 Mbps (934.9 KB/s)** | **PASS**（注：USB 1.1/2.0 FS Bulk 协议物理上限为 19×64 B/ms = **1,216 KB/s**，Windows xHCI 实际调度约 **1,024–1,152 KB/s**） |
+| **D2XX JTAG 全双工读写** | 64 KB 内部环回 (`0x84` + `0x39`) | **239.6 ms -> 2.19 Mbps (267.1 KB/s)** | **PASS**（注：`0x84` 内部环回会旁路 SPI1+DMA 退回 Bit-Bang；真实外部 BYPASS 链路走 SPI1+DMA 实测为 **438.5 KiB/s**，见 §21） |
 | **FS 串口 1.00 Mbps 持续流** | 全双工并发 3.05 s, 303 KB | **0.80 Mbps（8N1 有效线速 99.5%）** | **PASS**（0 误码；注：8N1 1 字节含起止位共 10 bit，1 Mbps 波特率理论净载荷上限为 0.80 Mbps） |
 | **FS 串口 2.00 Mbps 持续流** | 全双工并发 3.03 s, 602 KB | **1.59 Mbps（8N1 有效线速 99.5%）** | **PASS**（0 误码） |
 | **FS 串口 4.50 Mbps 持续流** | 全双工并发 3.02 s, 1.39 MB | **3.69 Mbps（8N1 有效线速 ~100%）** | **PASS**（0 误码） |
@@ -568,3 +568,25 @@
   - `36.0 MHz`：`i0 / i2` 失败，`i4 / i8 / i16 / i32` **全通**——物理 36 MHz 所需 `idle` 从 10 MHz HSI 时的 **`32`** 骤降至仅 **`4`**（缩小 **8×**），直接印证 §18.2/§20.2 提出的「AG32VF303 片上 AHB3-AP 跨时钟域建立时间随系统主频成反比」根因模型。
 - **最终结论**：在完全不修改 XLink 固件的前提下，仅将 AG32VF303 切至 200 MHz PLL，`agrv_openocd` 稳定上限即由 **`1.0 MHz` 提升至 `9.0 MHz`**，64 KiB SRAM 写吞吐由 **`46.6 KiB/s` 暴涨至 `447.6 KiB/s`（+9.6×）**，校验吞吐达 **`5,818.2 KiB/s`**，16 KiB Flash 擦写校验全通。
 
+
+## 21. CH32V307 USB-FS / USB-HS 完整横向补测与 `0x8F`/M4/C3 固件加固（2026-12-21）
+
+### 21.1 固件合入项（`App/User/`）
+- **`0x8F` (`MPSSE_TCK_OUT_BYTES`) 硬件 SPI1+DMA 加速**（`ftdi_mpsse.c`）：消除原 `//TODO`，在 `spi1_hw_ready` 时以 `<= 512 B` 分块调用 `spi1_dma_burst(NULL, NULL, chunk, 1)`，并在分块间隙推进软定时器、UART 轮询与 EP0 中止响应。
+- **`mpsse_reset()` 同步硬件 SPI 分频（M4）**（`ftdi_mpsse.c`）：复位时补调 `jtag_set_delay(0)`，避免上次会话 36 MHz 分频残留。
+- **`time_ms` `volatile` 与 64 位 `SysTick->CNT` 原子读（C3 + `systick_drv.c` TODO）**（`main.c` / `main.h` / `cdc_uart.c` / `systick_drv.c`）：消除 32 位 RISC-V 读取 64 位计数器时的进位撕裂隐患。
+
+### 21.2 CH32V307 强制 USB-FS vs USB-HS 全项补齐实测（`XL1549C1W`，JTAG→Zynq-7020 + SWD→STM32G031）
+复现脚本：`tests/bench_jtag_xsdb_stm32.py` + `scripts/stm32/test_stm32g031_swd.py`（均已排除 `0x84` 内部环回，全程走真实 Zynq-7020 BYPASS 链与 `SPI1+DMA` / `SPI2` 双线 36 MHz）：
+
+| 测试项 | CH32V307 强制 USB-FS (`144 MHz, SPI+DMA`) | CH32V307 USB-HS (`144 MHz, SPI+DMA`) | 说明 |
+|---|---|---|---|
+| **JTAG 最高合法 SPI 频率** | `36.0 MHz` | `36.0 MHz` | SPI1 `/4` 0 误码 |
+| **D2XX JTAG TX-Only (`0x19`, 16 KiB)** | **`932.3 KiB/s`** (`954.7 KB/s`) | **`4,086.0 KiB/s`** (`4,184.0 KB/s`) | 32 KiB 块：`933.8` / `4,098.8 KiB/s` |
+| **D2XX JTAG 全双工 (`0x39`, 16 KiB 真实 BYPASS)** | **`438.5 KiB/s`** (`449.0 KB/s`) | **`1,552.1 ~ 1,590.8 KiB/s`** | 修正 §6.1 `0x84` Bit-Bang 环回值 (`267.1 KB/s`) |
+| **Vivado `xsdb` 4 KiB OCM 读 (`6 / 10 / 15 / 30 MHz`)** | **`74.3 / 73.1 / 68.7 / 53.9 KiB/s`** | **`97.4 / 83.0 / 74.6 / 53.0 KiB/s`** | 30 MHz 降速由 Zynq ARM DAP `WAIT` 重试与 `hw_server` 流水线退避主导 |
+| **SWD STM32G031 OpenOCD 64K Flash 读 (36 MHz)** | **`695.9 KiB/s`** (`92.0 ms`) | **`1,251.8 KiB/s`** (`51.1 ms`) | 同在 USB-FS 下仍显著领先 120 MHz 软 Bit-Bang |
+| **SWD STM32G031 pyOCD 4K SRAM 写 / 读 (36 MHz)** | **`355.7 / 388.4 KiB/s`** | **`905.3 / 623.2 KiB/s`** | pyOCD 64K Flash 读：`387.8` (FS) / `636.2 KiB/s` (HS) |
+| **100 轮 JTAG+SWD 真并发压测** | **`0.96 s` PASS (0 误码)** | **`0.58 ~ 0.59 s` PASS (0 误码)** | 1 KiB `0x39` BYPASS + 1 KiB STM32G031 SRAM 写读校验 |
+
+> **注（USB-FS 并发偶发超时观察）**：在 `强制 USB-FS` 首轮高负载并发时观察到一次 `SWD: Timeout reading from probe`（复测 `0.96 s` 全通），印证了 JTAG `jtag_in_submit()` 阻塞等待 200 ms 期间未轮询 `ftdi_poll_extra_intf()`（M2 非阻塞背压待改进项）在低带宽 FS 下会挤压 `MI_02` 响应窗口；USB-HS 下因 480 Mbps 带宽充裕全程稳定在 `0.58–0.59 s`。测试完毕已将 `XL1549C1W` 恢复刷入最新 `USB-HS` 生产固件（`34,028 B`）。

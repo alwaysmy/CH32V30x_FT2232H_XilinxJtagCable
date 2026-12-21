@@ -90,7 +90,7 @@ typedef struct
 
 /******************************************************************************/
 
-extern u64 time_ms;
+extern volatile u64 time_ms;
 // extern uint8_t rb_rx_buffer[1024];
 // extern chry_ringbuffer_t rb;
 

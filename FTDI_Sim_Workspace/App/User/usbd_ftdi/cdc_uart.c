@@ -78,7 +78,7 @@ static uint8_t  cur_stopbits = 0; /* 0:1bit, 1:1.5bit, 2:2bit */
 
 extern int usbd_ftdi_vendor_handler(uint8_t busid, struct usb_setup_packet *setup, uint8_t **data, uint32_t *len);
 extern void ftdi_notify_handler(uint8_t busid, uint8_t event, void *arg);
-extern u64 time_ms;
+extern volatile u64 time_ms;
 
 typedef struct {
 	u8 bitmode;
