@@ -221,8 +221,150 @@ static uint32_t parity32(uint32_t v)
     return (0x6996U >> v) & 1U;
 }
 
+static inline void swd_write_bit_fast(uint32_t bit)
+{
+    if (bit & 1U) {
+        GPIO_BOP(GPIOB) = GPIO_PIN_7 | (GPIO_PIN_6 << 16);
+    } else {
+        GPIO_BC(GPIOB)  = GPIO_PIN_6 | GPIO_PIN_7;
+    }
+    __asm volatile("nop");
+    GPIO_BOP(GPIOB) = GPIO_PIN_6;
+}
+
+static inline uint32_t swd_read_bit_fast(void)
+{
+    GPIO_BC(GPIOB) = GPIO_PIN_6;
+    __asm volatile("nop");
+    uint32_t bit = (GPIO_ISTAT(GPIOB) >> 7) & 1U;
+    GPIO_BOP(GPIOB) = GPIO_PIN_6;
+    return bit;
+}
+
+static inline void swd_clock_fast(void)
+{
+    GPIO_BC(GPIOB) = GPIO_PIN_6;
+    __asm volatile("nop");
+    GPIO_BOP(GPIOB) = GPIO_PIN_6;
+}
+
+static uint8_t swd_transfer_fast(uint8_t request, uint32_t *data)
+{
+    uint32_t bit;
+    uint32_t parity = 0U;
+
+    /* Packet Request (8 bits) */
+    SWDIO_OUT_EN();
+    swd_write_bit_fast(1U);
+    bit = (request >> 0) & 1U; swd_write_bit_fast(bit); parity ^= bit;
+    bit = (request >> 1) & 1U; swd_write_bit_fast(bit); parity ^= bit;
+    bit = (request >> 2) & 1U; swd_write_bit_fast(bit); parity ^= bit;
+    bit = (request >> 3) & 1U; swd_write_bit_fast(bit); parity ^= bit;
+    swd_write_bit_fast(parity);
+    swd_write_bit_fast(0U);
+    swd_write_bit_fast(1U);
+
+    /* Turnaround */
+    SWDIO_OUT_DIS();
+    for (uint8_t t = 0U; t < s_turnaround; t++) {
+        swd_clock_fast();
+    }
+
+    /* Acknowledge (3 bits LSB first) */
+    uint8_t ack = (uint8_t)swd_read_bit_fast();
+    ack |= (uint8_t)(swd_read_bit_fast() << 1);
+    ack |= (uint8_t)(swd_read_bit_fast() << 2);
+
+    if (ack == SWD_ACK_OK) {
+        if (request & DAP_TRANSFER_RnW) {
+            uint32_t val = 0U;
+            for (uint32_t i = 0U; i < 32U; i += 4U) {
+                val |= (swd_read_bit_fast() << (i + 0U));
+                val |= (swd_read_bit_fast() << (i + 1U));
+                val |= (swd_read_bit_fast() << (i + 2U));
+                val |= (swd_read_bit_fast() << (i + 3U));
+            }
+            uint32_t rx_par = swd_read_bit_fast();
+            for (uint8_t t = 0U; t < s_turnaround; t++) {
+                swd_clock_fast();
+            }
+            SWDIO_OUT_EN();
+            if (data) {
+                *data = val;
+            }
+            if (rx_par != parity32(val)) {
+                ack |= 0x08U;
+            }
+            if (s_idle_cycles > 0U) {
+                SWDIO_CLR();
+                for (uint8_t c = 0U; c < s_idle_cycles; c++) {
+                    swd_clock_fast();
+                }
+            }
+            SWDIO_SET();
+            return ack;
+        } else {
+            for (uint8_t t = 0U; t < s_turnaround; t++) {
+                swd_clock_fast();
+            }
+            SWDIO_OUT_EN();
+            uint32_t val = data ? *data : 0U;
+            uint32_t tx_par = parity32(val);
+            uint32_t v = val;
+            for (uint32_t i = 0U; i < 8U; i++) {
+                swd_write_bit_fast(v); v >>= 1;
+                swd_write_bit_fast(v); v >>= 1;
+                swd_write_bit_fast(v); v >>= 1;
+                swd_write_bit_fast(v); v >>= 1;
+            }
+            swd_write_bit_fast(tx_par);
+
+            /* Enforce >= 2 idle cycles after SWD write for target write-commit safety */
+            uint8_t idle = (s_idle_cycles < 2U) ? 2U : s_idle_cycles;
+            SWDIO_CLR();
+            for (uint8_t c = 0U; c < idle; c++) {
+                swd_clock_fast();
+            }
+            SWDIO_SET();
+            return ack;
+        }
+    }
+
+    /* WAIT or FAULT */
+    if (ack == SWD_ACK_WAIT || ack == SWD_ACK_FAULT) {
+        if (s_data_phase && (request & DAP_TRANSFER_RnW)) {
+            for (uint32_t i = 0U; i < 33U; i++) {
+                swd_clock_fast();
+            }
+        }
+        for (uint8_t t = 0U; t < s_turnaround; t++) {
+            swd_clock_fast();
+        }
+        SWDIO_OUT_EN();
+        if (s_data_phase && !(request & DAP_TRANSFER_RnW)) {
+            SWDIO_CLR();
+            for (uint32_t i = 0U; i < 33U; i++) {
+                swd_clock_fast();
+            }
+        }
+        SWDIO_SET();
+        return ack;
+    }
+
+    for (uint32_t i = 0U; i < (uint32_t)(s_turnaround + 33U); i++) {
+        swd_clock_fast();
+    }
+    SWDIO_OUT_EN();
+    SWDIO_SET();
+    return ack;
+}
+
 uint8_t dap_phy_swd_transfer(uint8_t request, uint32_t *data)
 {
+    if (s_clock_delay == 0U) {
+        return swd_transfer_fast(request, data);
+    }
+
     uint32_t bit;
     uint32_t parity = 0U;
 

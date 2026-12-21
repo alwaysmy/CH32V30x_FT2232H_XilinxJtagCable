@@ -237,6 +237,9 @@ void PendSV_Handler(void)     {}
  * 6. 主入口: FT2232H MPSSE JTAG (PA4~PA7) + WinUSB CMSIS-DAP v2 (PB5~PB7)
  * ============================================================================ */
 extern volatile int m_state;
+extern volatile uint32_t g_ms_tick;
+extern void usbd_dwc2_in_recover(uint8_t busid);
+extern void usbd_dwc2_out_recover(uint8_t busid);
 extern void ftdi_poll_pending_ctrl(void);
 extern void ftdi_poll_extra_intf(void);
 extern void ftdi_poll_pending_reset(void);
@@ -264,6 +267,9 @@ int main(void)
         ftdi_poll_pending_ctrl();
         ftdi_poll_extra_intf();
         soft_timer_task();
+        g_ms_tick = (uint32_t)time_ms;
+        usbd_dwc2_in_recover(0);
+        usbd_dwc2_out_recover(0);
         led_status_task(time_ms);
         ftdi_timer_handle();
         jtag_handle();

@@ -32,8 +32,12 @@
 #define FTDI_UID_SERIAL        1
 #endif
 
+/* GD32F350 USBFS 1.25 KB 单口 FIFO SRAM 存在 SIE 级 IN/OUT 并发访问冒险
+ * (已在 GD32F350_CherryUSBCDC 实证)；SWD 零延迟快路径达 ~350-400 KiB/s 时，
+ * 若 DAP_PACKET_COUNT > 1 会触发高频全双工 IN+OUT 重叠导致偶发丢包/错序。
+ * 默认设为 1 强制严格半双工 (1-in-flight)，零丢包且仍可发挥 SWD 快路径绝大部分提速。 */
 #ifndef DAP_PACKET_COUNT
-#define DAP_PACKET_COUNT       4U
+#define DAP_PACKET_COUNT       1U
 #endif
 
 /* GD32F350 系统主频配置 (MHz) — 可直接在此修改，也支持 CMake `-DGD32_SYSCLK_MHZ=...` 覆盖:

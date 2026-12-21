@@ -678,11 +678,10 @@ static uint8_t delay_30M[16] = {1, 1, 1, 1, 1, 2, 3, 4, 4, 5, 6, 7, 8, 8, 8, 9};
 static uint8_t spi_rx_buf[128];
 static uint32_t spi1_prescaler = SPI_PSC_8;
 static uint8_t spi1_hw_ready = 1;
+static uint8_t tck_fast_nops = 4;
 
-static void spi1_update_prescaler(int div)
+static void spi1_update_prescaler(uint32_t req_hz)
 {
-	uint32_t base_hz = (m_ctrl & CTRL_DIV5) ? 6000000U : 30000000U;
-	uint32_t req_hz = base_hz / (uint32_t)(1 + div);
 	uint32_t pclk = SystemCoreClock;
 	if (req_hz > 30000000U) {
 		req_hz = 30000000U;
@@ -707,7 +706,8 @@ static void spi1_update_prescaler(int div)
 	}
 }
 
-static void spi1_dma_burst(const uint8_t *tx_buf, uint8_t *rx_buf, uint16_t len, uint8_t lsb_first)
+static void spi1_dma_burst(const uint8_t *tx_buf, uint8_t *rx_buf, uint16_t len,
+                           uint8_t lsb_first, uint8_t sck_only)
 {
 	if (len == 0U) {
 		return;
@@ -721,8 +721,12 @@ static void spi1_dma_burst(const uint8_t *tx_buf, uint8_t *rx_buf, uint16_t len,
 	(void)SPI_STAT(SPI0);
 	SPI_CTL0(SPI0) |= SPI_CTL0_SPIEN;
 
-	/* 2. 单寄存器切换 PA5/PA6/PA7 -> AF0 (AFSEL/OSPEED/PUPD 已在初始化阶段预配) */
-	GPIO_CTL(GPIOA) = (GPIO_CTL(GPIOA) & ~0x0000FC00U) | 0x0000A800U;
+	/* 2. 切 AF0：sck_only 时仅切 PA5 (SCK) + PA6 (MISO/TDO)，保持 PA7 (TDI) 静态 GPIO 电平零毛刺 */
+	if (sck_only) {
+		GPIO_CTL(GPIOA) = (GPIO_CTL(GPIOA) & ~0x00003C00U) | 0x00002800U;
+	} else {
+		GPIO_CTL(GPIOA) = (GPIO_CTL(GPIOA) & ~0x0000FC00U) | 0x0000A800U;
+	}
 
 	/* 3. TX-only 无缝流水；全双工单字节在途（杜绝 USBFS ISR 抢占触发 SPI RXORERR 死锁） */
 	if (rx_buf == NULL) {
@@ -745,9 +749,13 @@ static void spi1_dma_burst(const uint8_t *tx_buf, uint8_t *rx_buf, uint16_t len,
 		while ((SPI_STAT(SPI0) & SPI_STAT_TRANS) != 0U) {}
 	}
 
-	/* 4. 单寄存器切回 GPIO (PA5/PA7=OUT, PA6=IN, TCK=0) 再关 SPI0 */
+	/* 4. 切回 GPIO (TCK=0) 再关 SPI0 */
 	GPIO_BC(GPIOA) = (1UL << GPIO_TCK);
-	GPIO_CTL(GPIOA) = (GPIO_CTL(GPIOA) & ~0x0000FC00U) | 0x00004400U;
+	if (sck_only) {
+		GPIO_CTL(GPIOA) = (GPIO_CTL(GPIOA) & ~0x00003C00U) | 0x00000400U;
+	} else {
+		GPIO_CTL(GPIOA) = (GPIO_CTL(GPIOA) & ~0x0000FC00U) | 0x00004400U;
+	}
 	SPI_CTL0(SPI0) &= ~SPI_CTL0_SPIEN;
 }
 #elif (USE_HWSPI == 1) && (defined(JTAGATSPI1) || defined(JTAGATSPI3))
@@ -878,6 +886,9 @@ static void spi1_dma_burst(const uint8_t *tx_buf, uint8_t *rx_buf, uint16_t len,
 
 static void jtag_set_delay(int div)
 {
+	uint32_t base_hz = (m_ctrl & CTRL_DIV5) ? 6000000U : 30000000U;
+	uint32_t req_hz = base_hz / (uint32_t)(1 + div);
+
 	//时钟频率算法是 60M/((1+div)*2)或者12M（直接做分支比算数更快）
 	if(m_ctrl&CTRL_DIV5){
 		if(div<6){
@@ -892,7 +903,24 @@ static void jtag_set_delay(int div)
 			jtag_delay_value = (100*div - 320 + 65)/129;
 		}
 	}
-#if (USE_HWSPI == 1) && (defined(JTAGATSPI1) || defined(JTAGATSPI3))
+#if (USE_HWSPI == 1) && defined(BOARD_GD32F350G8)
+	if (req_hz >= 24000000U) {
+		tck_fast_nops = 0;
+	} else if (req_hz >= 12000000U) {
+		tck_fast_nops = 2;
+	} else if (req_hz >= 6000000U) {
+		tck_fast_nops = (req_hz >= 8000000U) ? 4 : 6;
+	} else if (req_hz >= 3000000U) {
+		tck_fast_nops = 12;
+	} else if (req_hz >= 1500000U) {
+		tck_fast_nops = 24;
+	} else if (req_hz >= 750000U) {
+		tck_fast_nops = 48;
+	} else {
+		tck_fast_nops = 96;
+	}
+	spi1_update_prescaler(req_hz);
+#elif (USE_HWSPI == 1) && (defined(JTAGATSPI1) || defined(JTAGATSPI3))
 	spi1_update_prescaler(div);
 #endif
 }
@@ -1001,6 +1029,79 @@ int mpsse_execute(uint8_t *req, int req_size)
 					else 
 					{
 						led_notify_activity();
+#if (USE_HWSPI == 1) && defined(BOARD_GD32F350G8)
+						/* 高频 0x4B (只写 TMS，不采 TDO) 内联快路径 + 连续 Run-Test/Idle (TMS=0) 合并走 SPI0 (sck_only=1) */
+						if (m_cmd == MPSSE_TMS_OUT_NEG_EDGE && (rp + 1) < req_size &&
+						    req[rp] <= 6U && jtag_delay_value == 1 &&
+						    !(m_ctrl & CTRL_LOOPBACK) && ((adbus_dir & 0x0BU) == 0x0BU)) {
+							uint32_t bcnt = (uint32_t)req[rp++] + 1U;
+							uint8_t wdata = req[rp++];
+							set_tdi(wdata & 0x80U);
+							if ((wdata & 0x7FU) == 0U) {
+								GPIO_BC(GPIOA) = (1UL << GPIO_TCK) | (1UL << GPIO_TMS);
+								while ((rp + 2) < req_size &&
+								       req[rp] == MPSSE_TMS_OUT_NEG_EDGE &&
+								       req[rp + 1] <= 6U &&
+								       req[rp + 2] == wdata) {
+									bcnt += (uint32_t)req[rp + 1] + 1U;
+									rp += 3;
+								}
+								if (bcnt >= 16U && spi1_hw_ready) {
+									uint16_t nbytes = (uint16_t)(bcnt >> 3);
+									spi1_dma_burst(NULL, NULL, nbytes, 1U, 1U);
+									bcnt &= 7U;
+								}
+								uint32_t nops = tck_fast_nops;
+								if (nops == 0U) {
+									while (bcnt--) {
+										GPIO_BC(GPIOA) = (1UL << GPIO_TCK);
+										__asm volatile ("nop\n\tnop");
+										GPIO_BOP(GPIOA) = (1UL << GPIO_TCK);
+										__asm volatile ("nop");
+									}
+								} else {
+									while (bcnt--) {
+										GPIO_BC(GPIOA) = (1UL << GPIO_TCK);
+										for (uint32_t j = 0; j < nops; j++) { __asm volatile ("nop"); }
+										GPIO_BOP(GPIOA) = (1UL << GPIO_TCK);
+										for (uint32_t j = 0; j < nops; j++) { __asm volatile ("nop"); }
+									}
+								}
+								GPIO_BC(GPIOA) = (1UL << GPIO_TCK);
+							} else {
+								uint32_t nops = tck_fast_nops;
+								uint8_t bits = wdata & 0x7FU;
+								if (nops == 0U) {
+									while (bcnt--) {
+										if (bits & 1U) {
+											GPIO_BOP(GPIOA) = (1UL << GPIO_TMS) | (1UL << (GPIO_TCK + 16));
+										} else {
+											GPIO_BC(GPIOA) = (1UL << GPIO_TCK) | (1UL << GPIO_TMS);
+										}
+										__asm volatile ("nop\n\tnop");
+										GPIO_BOP(GPIOA) = (1UL << GPIO_TCK);
+										bits >>= 1;
+										__asm volatile ("nop");
+									}
+								} else {
+									while (bcnt--) {
+										if (bits & 1U) {
+											GPIO_BOP(GPIOA) = (1UL << GPIO_TMS) | (1UL << (GPIO_TCK + 16));
+										} else {
+											GPIO_BC(GPIOA) = (1UL << GPIO_TCK) | (1UL << GPIO_TMS);
+										}
+										for (uint32_t j = 0; j < nops; j++) { __asm volatile ("nop"); }
+										GPIO_BOP(GPIOA) = (1UL << GPIO_TCK);
+										bits >>= 1;
+										for (uint32_t j = 0; j < nops; j++) { __asm volatile ("nop"); }
+									}
+								}
+								GPIO_BC(GPIOA) = (1UL << GPIO_TCK);
+							}
+							m_state = MPSSE_IDLE;
+							break;
+						}
+#endif
 						jtag_trans_func = NULL;
 						if (!(m_cmd & (CF_WTDI | CF_RTDO | CF_WTMS))) {
 							jtag_write(MPSSE_BADCOMMAND_HEAD);
@@ -1212,9 +1313,11 @@ int mpsse_execute(uint8_t *req, int req_size)
 			case MPSSE_TRANSMIT_BYTES:
 			{
 				MPSSE_DEBUG("M_TT\n");
-				#if (USE_HWSPI == 1) && (defined(JTAGATSPI1) || defined(JTAGATSPI3))
-				/* 仅对 Mode 0 (CPOL=0, CPHA=0: -ve写 / +ve读) 且非回环、频率>=375kHz 且 >=4B 走硬件 SPI1+DMA，彻底规避 CPOL=1 切引脚毛刺 */
+				#if (USE_HWSPI == 1) && (defined(BOARD_GD32F350G8) || defined(JTAGATSPI1) || defined(JTAGATSPI3))
+				/* 仅对 Mode 0 (CPOL=0, CPHA=0: -ve写 / +ve读) 且非回环、引脚方向合法、频率>=375kHz 且 >=4B 走硬件 SPI，彻底规避 CPOL=1 切引脚毛刺 */
+				uint8_t req_dir = (m_cmd & CF_WTDI) ? 0x03U : 0x01U;
 				int use_spi_mode0 = spi1_hw_ready && !(m_ctrl & CTRL_LOOPBACK) &&
+				                    ((adbus_dir & req_dir) == req_dir) &&
 				                    ((m_cmd & CF_WTDI) ? ((m_cmd & CF_WCLK_F) != 0) : ((m_cmd & CF_RCLK_F) == 0));
 				if (use_spi_mode0) {
 					int rem = m_len + 1;
@@ -1229,7 +1332,8 @@ int mpsse_execute(uint8_t *req, int req_size)
 						const uint8_t *tx_ptr = (m_cmd & CF_WTDI) ? &req[rp] : NULL;
 						uint8_t *rx_ptr = (m_cmd & CF_RTDO) ? spi_rx_buf : NULL;
 						uint8_t lsb_first = (m_cmd & CF_LSB) ? 1 : 0;
-						spi1_dma_burst(tx_ptr, rx_ptr, (uint16_t)chunk, lsb_first);
+						uint8_t sck_only = (m_cmd & CF_WTDI) ? 0U : 1U;
+						spi1_dma_burst(tx_ptr, rx_ptr, (uint16_t)chunk, lsb_first, sck_only);
 						if (m_cmd & CF_WTDI) {
 							rp += chunk;
 						}
@@ -1306,7 +1410,7 @@ int mpsse_execute(uint8_t *req, int req_size)
 				int wdata = req[rp++];
 				int rdata;
 				set_tdi(wdata&0x80);
-				rdata = jtag_trans_func(wdata, bcnt, jtag_delay_value); //TODO：不区分，都按照读来做
+				rdata = jtag_trans_func(wdata & 0x7FU, bcnt, jtag_delay_value); //TODO：不区分，都按照读来做
 				if(m_cmd&CF_RTDO){ //非读指令就不回传
 					jtag_write(rdata);
 				}
@@ -1348,11 +1452,11 @@ int mpsse_execute(uint8_t *req, int req_size)
 #endif
 				int aborted = 0;
 #if (USE_HWSPI == 1) && defined(BOARD_GD32F350G8)
-				if (spi1_hw_ready && (m_cmd == MPSSE_CLK_N_BYTE_NO_DATA)) {
+				if (spi1_hw_ready && (m_cmd == MPSSE_CLK_N_BYTE_NO_DATA) && ((adbus_dir & 0x01U) != 0U)) {
 					int rem = m_len;
 					while (rem > 0) {
 						uint16_t chunk = (rem > 64) ? 64U : (uint16_t)rem;
-						spi1_dma_burst(NULL, NULL, chunk, 1U);
+						spi1_dma_burst(NULL, NULL, chunk, 1U, 1U);
 						rem -= (int)chunk;
 						soft_timer_task();
 						ftdi_timer_handle();

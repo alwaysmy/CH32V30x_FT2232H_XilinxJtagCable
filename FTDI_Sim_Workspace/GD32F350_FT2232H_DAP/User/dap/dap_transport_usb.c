@@ -142,21 +142,43 @@ static void dap_try_arm_rx_locked(uint8_t busid, uint8_t out_ep)
     }
 }
 
+static inline uint32_t dap_usb_irq_lock(void)
+{
+#ifdef BOARD_GD32F350G8
+    uint32_t pm = __get_PRIMASK();
+    __disable_irq();
+    return pm;
+#else
+    NVIC_DisableIRQ(USB_IRQ_NUM);
+    return 0U;
+#endif
+}
+
+static inline void dap_usb_irq_unlock(uint32_t flags)
+{
+#ifdef BOARD_GD32F350G8
+    __set_PRIMASK(flags);
+#else
+    (void)flags;
+    NVIC_EnableIRQ(USB_IRQ_NUM);
+#endif
+}
+
 void dap_transport_poll(uint8_t busid, uint8_t in_ep, uint8_t out_ep)
 {
     if (s_reset_pending) {
-        NVIC_DisableIRQ(USB_IRQ_NUM);
+        uint32_t flags = dap_usb_irq_lock();
         s_reset_pending = 0U;
-        NVIC_EnableIRQ(USB_IRQ_NUM);
+        dap_usb_irq_unlock(flags);
         dap_core_reset();
         return;
     }
 
     /* Self-heal any previously deferred RX arm or queued TX kick independently of new RX. */
-    NVIC_DisableIRQ(USB_IRQ_NUM);
+    uint32_t flags = dap_usb_irq_lock();
     dap_try_kick_tx_locked(busid, in_ep);
     dap_try_arm_rx_locked(busid, out_ep);
-    NVIC_EnableIRQ(USB_IRQ_NUM);
+    dap_usb_irq_unlock(flags);
 
     /* Execute up to 2 queued packets per poll iteration and service UART between packets
      * so 3-interface full-load concurrency (JTAG + 6 Mbps UART + 36 MHz SWD) stays bounded. */
@@ -169,9 +191,9 @@ void dap_transport_poll(uint8_t busid, uint8_t in_ep, uint8_t out_ep)
         uint32_t tx_slot  = s_tx_head & DAP_RING_MASK;
         uint32_t resp_len = dap_core_execute(s_rx_buf[rx_slot], req_len, s_tx_buf[tx_slot], s_packet_size);
 
-        NVIC_DisableIRQ(USB_IRQ_NUM);
+        flags = dap_usb_irq_lock();
         if (s_reset_pending || (s_session_gen != gen)) {
-            NVIC_EnableIRQ(USB_IRQ_NUM);
+            dap_usb_irq_unlock(flags);
             break;
         }
         s_rx_tail++;
@@ -181,7 +203,7 @@ void dap_transport_poll(uint8_t busid, uint8_t in_ep, uint8_t out_ep)
             s_tx_head++;
         }
         dap_try_kick_tx_locked(busid, in_ep);
-        NVIC_EnableIRQ(USB_IRQ_NUM);
+        dap_usb_irq_unlock(flags);
 
         if (cdc_uart_poll) {
             cdc_uart_poll(busid);
