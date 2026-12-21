@@ -584,9 +584,33 @@
 | **JTAG 最高合法 SPI 频率** | `36.0 MHz` | `36.0 MHz` | SPI1 `/4` 0 误码 |
 | **D2XX JTAG TX-Only (`0x19`, 16 KiB)** | **`932.3 KiB/s`** (`954.7 KB/s`) | **`4,086.0 KiB/s`** (`4,184.0 KB/s`) | 32 KiB 块：`933.8` / `4,098.8 KiB/s` |
 | **D2XX JTAG 全双工 (`0x39`, 16 KiB 真实 BYPASS)** | **`438.5 KiB/s`** (`449.0 KB/s`) | **`1,552.1 ~ 1,590.8 KiB/s`** | 修正 §6.1 `0x84` Bit-Bang 环回值 (`267.1 KB/s`) |
-| **Vivado `xsdb` 4 KiB OCM 读 (`6 / 10 / 15 / 30 MHz`)** | **`74.3 / 73.1 / 68.7 / 53.9 KiB/s`** | **`97.4 / 83.0 / 74.6 / 53.0 KiB/s`** | 30 MHz 降速由 Zynq ARM DAP `WAIT` 重试与 `hw_server` 流水线退避主导 |
+| **Vivado `xsdb` 4 KiB OCM 读 (`6 / 10 / 15 / 30 MHz`)** | **`74.3 / 73.1 / 68.7 / 53.9 KiB/s`** (优化前) | **`121.4 / 119.1 / 134.8 / 160.2 KiB/s`**（优化后；优化前 `97.4 / 83.0 / 74.6 / 53.0`） | 见 §21.3：`0x4B` 内联合并 + 短包 SPI 轮询将 30 MHz 提升 **3.02×** |
 | **SWD STM32G031 OpenOCD 64K Flash 读 (36 MHz)** | **`695.9 KiB/s`** (`92.0 ms`) | **`1,251.8 KiB/s`** (`51.1 ms`) | 同在 USB-FS 下仍显著领先 120 MHz 软 Bit-Bang |
 | **SWD STM32G031 pyOCD 4K SRAM 写 / 读 (36 MHz)** | **`355.7 / 388.4 KiB/s`** | **`905.3 / 623.2 KiB/s`** | pyOCD 64K Flash 读：`387.8` (FS) / `636.2 KiB/s` (HS) |
-| **100 轮 JTAG+SWD 真并发压测** | **`0.96 s` PASS (0 误码)** | **`0.58 ~ 0.59 s` PASS (0 误码)** | 1 KiB `0x39` BYPASS + 1 KiB STM32G031 SRAM 写读校验 |
+| **100 轮 JTAG+SWD 真并发压测** | **`0.96 s` PASS (0 误码)** | **`0.59 s` PASS (0 误码)** | 1 KiB `0x39` BYPASS + 1 KiB STM32G031 SRAM 写读校验 |
 
-> **注（USB-FS 并发偶发超时观察）**：在 `强制 USB-FS` 首轮高负载并发时观察到一次 `SWD: Timeout reading from probe`（复测 `0.96 s` 全通），印证了 JTAG `jtag_in_submit()` 阻塞等待 200 ms 期间未轮询 `ftdi_poll_extra_intf()`（M2 非阻塞背压待改进项）在低带宽 FS 下会挤压 `MI_02` 响应窗口；USB-HS 下因 480 Mbps 带宽充裕全程稳定在 `0.58–0.59 s`。测试完毕已将 `XL1549C1W` 恢复刷入最新 `USB-HS` 生产固件（`34,028 B`）。
+> **注（USB-FS 并发偶发超时观察）**：在 `强制 USB-FS` 首轮高负载并发时观察到一次 `SWD: Timeout reading from probe`（复测 `0.96 s` 全通），印证了 JTAG `jtag_in_submit()` 阻塞等待 200 ms 期间未轮询 `ftdi_poll_extra_intf()`（M2 非阻塞背压待改进项）在低带宽 FS 下会挤压 `MI_02` 响应窗口；USB-HS 下因 480 Mbps 带宽充裕全程稳定在 `0.58–0.59 s`。
+
+### 21.3 Vivado `xsdb` 30 MHz 降速根因实测复盘与 `0x4B` + 短包 SPI 优化（3.0× 提速）
+此前初版记录曾将 30 MHz 降速（`97.4 -> 53.0 KiB/s`）误归因于「Zynq ARM DAP 36 MHz 返回 `WAIT`」。经与 GPT 联合审查源码并在 `XL1549C1W` 上插入固件级 MPSSE 指令/SysTick 计时计数器及「解耦主机标称频率 vs 物理 SPI1 分频」对照实验后，实测彻底推翻 `WAIT` 假说并锁定真实根因：
+
+1. **固件实测计数器证伪 `0x8F` 与 `WAIT` 假说**（18 MHz `SysTick->CNT` 采样，单轮 `xsdb` 含建链 + 预热 + 5 次 4 KiB 读）：
+   - 全频段 **`0x8E = 0`、`0x8F = 0`**——Vivado 2023.1 `hw_server` 压根不发 `0x8E`/`0x8F` 产生 ARM DAP 空闲时钟，而是连续发送 **`0x4B`（TMS=0 只写命令，平均 `6.0–6.5 bit/条`）**。因此单纯给 `0x8F` 接 SPI1+DMA 在 CH32V307 上执行次数为 0。
+   - 当 `hw_server` 名义频率从 `6 MHz` 升至 `30 MHz` 时，主机按名义频率按比例增加 Run-Test/Idle 等待周期，导致 `0x4B` 数量由 **`116,969` 条（`702,053 bit`）暴涨至 `212,256` 条（`1,377,286 bit`）**；原固件 `jtag_trans_tms_0_c()` 每 bit 仍读 TDO/查回环/走函数指针与状态机三态跳转，等效 TCK 仅 **`2.2 MHz`**，仅 `0x4B` 执行加状态机派发就吃掉 30 MHz 下总 `mpsse_execute` 耗时的 **>90%**（`tms = 625.0 ms`，`exec = 983.5 ms`，而 `in_busy = 0.00 ms`、`spi = 25.0 ms`）。
+   - **解耦对照实验（固定 `hw_server = 30 MHz`，强制硬件 SPI1 分别跑 `9 / 18 / 36 MHz`）**：优化前 `18 MHz` 与 `36 MHz` 的 `spi_bursts`（`9,661` vs `9,659`）与 `tms` 次数（`206,275` vs `206,272`）完全一致，**36 MHz 下零额外 DAP `WAIT` 重试**；优化后吞吐随 SPI1 频率严格单调上升（`90.3 -> 108.0 -> 121.8 KiB/s`，诊断固件含打点开销）。
+   - **GD32F350 对照补充核查**：`GD32F350_FT2232H_DAP` 启动代码 `system_gd32f3x0.c` 配置 `APB2 = AHB/2`，而其 `spi1_update_prescaler()` 按 `pclk = SystemCoreClock` 计算分频，导致 120 MHz 下标称 30 MHz 实际 SPI0 仅约 `15 MHz`；且其提速提交 `cae69cc` 同时改动了 GPIO 单寄存器切换、SPI 流水与主频，不能单归因于 `0x8F`。
+2. **落地优化（`App/User/usbd_ftdi/ftdi_mpsse.c`）**：
+   - **高频 `0x4B` 内联快路径 + 连续 `TMS=0` 合并**：在 `MPSSE_IDLE` 直接内联处理高频写 TMS（跳过三态跳转、函数指针与冗余 TDO 采样）；对连续相同 TDI 的 `TMS=0` 空时钟命令自动合并，累计 `>= 16 clk` 时直接借道硬件 SPI1 按目标分频发送（同时保持 `TMS=0` 与精确 `TDI` 电平），余数与非零 TMS 按频率限速的紧凑 `BCR/BSHR` 循环发送。
+   - **短包 SPI1 (`<= 16 B`) 寄存器直轮询**：ARM DAP 4 B DR 扫描免除 DMA 通道重配与 `cdc_uart_poll(0)` 尾部开销，长包 (`> 16 B`) 仍保持 DMA1 + UART 并发轮询。
+3. **优化前后生产固件实测对比（`XL1549C1W`, USB-HS, `34,856 B`）**：
+
+| 指标 | 优化前 (`8e3c1b6`) | 优化后（本次） | 变化 |
+|---|---:|---:|---:|
+| **Vivado `xsdb` 4 KiB OCM 读 @ `6 MHz`** | `97.4 KiB/s` | **`121.4 KiB/s`** | **+24.6%** |
+| **Vivado `xsdb` 4 KiB OCM 读 @ `10 MHz`** | `83.0 KiB/s` | **`119.1 KiB/s`** | **+43.5%** |
+| **Vivado `xsdb` 4 KiB OCM 读 @ `15 MHz`** | `74.6 KiB/s` | **`134.8 KiB/s`** | **+80.7%** |
+| **Vivado `xsdb` 4 KiB OCM 读 @ `30 MHz`** | `53.0 KiB/s` | **`160.2 KiB/s`** | **+202.3% (3.02×)** |
+| **D2XX 16 KiB 真实 BYPASS (`0x19` / `0x39`)** | `4,086.0 / 1,552.1 KiB/s` | **`4,081.4 / 1,561.7 KiB/s`** | 持平（零回归） |
+| **100 轮 JTAG+SWD 真并发压测** | `0.58 s` PASS | **`0.59 s` PASS (0 误码)** | 全通 |
+
+测试完毕 `XL1549C1W` 已保持刷入上述最新 `USB-HS` 生产固件（`34,856 B`）。

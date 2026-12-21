@@ -554,6 +554,8 @@ static uint8_t delay_6M[6] = {1, 5, 8, 12, 16, 20};
 //       delay = (100*div-320)/129;
 static uint8_t delay_30M[16] = {1, 1, 1, 1, 1, 2, 3, 4, 4, 5, 6, 7, 8, 8, 8, 9};
 
+static uint8_t tck_fast_nops = 0; /* 0x4B 高速路径半周期微调 NOP 数，保证不超过目标 TCK 频率 */
+
 #if (USE_HWSPI == 1) && (defined(JTAGATSPI1) || defined(JTAGATSPI3))
 #if defined(JTAGATSPI3)
 #define JTAG_HWSPI            SPI3
@@ -588,20 +590,28 @@ static void spi1_update_prescaler(int div)
 	spi1_hw_ready = 1;
 	if (req_hz >= 24000000U) {
 		spi1_prescaler = SPI_BaudRatePrescaler_4;   /* 36 MHz (@144MHz) */
+		tck_fast_nops = 0;
 	} else if (req_hz >= 12000000U) {
 		spi1_prescaler = SPI_BaudRatePrescaler_8;   /* 18 MHz */
+		tck_fast_nops = 2;
 	} else if (req_hz >= 6000000U) {
 		spi1_prescaler = SPI_BaudRatePrescaler_16;  /* 9 MHz */
+		tck_fast_nops = (req_hz >= 8000000U) ? 4 : 7;
 	} else if (req_hz >= 3000000U) {
 		spi1_prescaler = SPI_BaudRatePrescaler_32;  /* 4.5 MHz */
+		tck_fast_nops = 12;
 	} else if (req_hz >= 1500000U) {
 		spi1_prescaler = SPI_BaudRatePrescaler_64;  /* 2.25 MHz */
+		tck_fast_nops = 24;
 	} else if (req_hz >= 750000U) {
 		spi1_prescaler = SPI_BaudRatePrescaler_128; /* 1.125 MHz */
+		tck_fast_nops = 48;
 	} else if (req_hz >= 375000U) {
 		spi1_prescaler = SPI_BaudRatePrescaler_256; /* 562.5 kHz */
+		tck_fast_nops = 96;
 	} else {
 		spi1_hw_ready = 0; /* 超低频回退 Bit-Bang */
+		tck_fast_nops = 96;
 	}
 }
 
@@ -609,8 +619,6 @@ static void spi1_dma_burst(const uint8_t *tx_buf, uint8_t *rx_buf, uint16_t len,
 {
 	/* 1. 先配置并使能 SPI (保持 SCK/MOSI 仍为 GPIO 且 TCK=0，避免切引脚前产生 SCK 毛刺) */
 	TCK_PORT->BCR = TCK_MASK;
-	JTAG_HWSPI->CTLR1 = 0;
-	JTAG_HWSPI->CTLR2 = 0;
 	JTAG_HWSPI->CTLR1 = (uint16_t)(SPI_Mode_Master | SPI_DataSize_8b | SPI_CPOL_Low | SPI_CPHA_1Edge |
 	                               SPI_NSS_Soft | 0x0100U | spi1_prescaler |
 	                               (lsb_first ? SPI_FirstBit_LSB : SPI_FirstBit_MSB));
@@ -621,7 +629,36 @@ static void spi1_dma_burst(const uint8_t *tx_buf, uint8_t *rx_buf, uint16_t len,
 	/* 2. 将 SCK/MOSI 切为 50MHz 复用推挽 (0xB) */
 	JTAG_SPI_PINS_TO_AF();
 
-	/* 3. 配置 TX DMA 与可选 RX DMA */
+	/* 3. 短包 (<=16 B，如 ARM DAP 4 B DR 扫描) 直接寄存器轮询，消除 DMA 配置与 cdc_uart_poll 开销 */
+	if (len <= 16U) {
+		if (rx_buf != NULL) {
+			for (uint16_t i = 0; i < len; i++) {
+				uint8_t out_b = tx_buf ? tx_buf[i] : spi_dummy_tx;
+				while ((JTAG_HWSPI->STATR & SPI_I2S_FLAG_TXE) == 0U) { }
+				JTAG_HWSPI->DATAR = out_b;
+				while ((JTAG_HWSPI->STATR & SPI_I2S_FLAG_RXNE) == 0U) { }
+				rx_buf[i] = (uint8_t)JTAG_HWSPI->DATAR;
+			}
+		} else {
+			for (uint16_t i = 0; i < len; i++) {
+				uint8_t out_b = tx_buf ? tx_buf[i] : spi_dummy_tx;
+				while ((JTAG_HWSPI->STATR & SPI_I2S_FLAG_TXE) == 0U) { }
+				JTAG_HWSPI->DATAR = out_b;
+			}
+		}
+		while ((JTAG_HWSPI->STATR & SPI_I2S_FLAG_TXE) == 0U) { }
+		while ((JTAG_HWSPI->STATR & SPI_I2S_FLAG_BSY) != 0U) { }
+
+		TCK_PORT->BCR = TCK_MASK;
+		JTAG_SPI_PINS_TO_IO();
+		(void)JTAG_HWSPI->DATAR;
+		(void)JTAG_HWSPI->STATR;
+		JTAG_HWSPI->CTLR1 &= (uint16_t)(~0x0040U);
+		return;
+	}
+
+	/* 3b. 长包 (>16 B) 走 DMA1 并行收发，等待期间持续推进 Ch B UART DMA 防止并发溢流 */
+	JTAG_HWSPI->CTLR2 = 0;
 	JTAG_SPI_TX_CH->CFGR = 0;
 	JTAG_SPI_RX_CH->CFGR = 0;
 	JTAG_SPI_DMA_CLR();
@@ -805,6 +842,76 @@ int mpsse_execute(uint8_t *req, int req_size)
 					else 
 					{
 						led_notify_activity();
+						/* 高频 0x4B (只写 TMS，不采 TDO) 内联快路径 + 连续 Run-Test/Idle (TMS=0) 合并加速 */
+						if (m_cmd == MPSSE_TMS_OUT_NEG_EDGE && (rp + 1) < req_size &&
+						    jtag_delay_value == 1 && !(m_ctrl & CTRL_LOOPBACK)) {
+							uint32_t bcnt = (uint32_t)req[rp++] + 1U;
+							uint8_t wdata = req[rp++];
+							set_tdi(wdata & 0x80U);
+							if ((wdata & 0x7FU) == 0U) {
+								TMS_PORT->BCR = TMS_MASK;
+								while ((rp + 2) < req_size &&
+								       req[rp] == MPSSE_TMS_OUT_NEG_EDGE &&
+								       req[rp + 2] == wdata) {
+									bcnt += (uint32_t)req[rp + 1] + 1U;
+									rp += 3;
+								}
+#if (USE_HWSPI == 1) && (defined(JTAGATSPI1) || defined(JTAGATSPI3))
+								if (bcnt >= 16U && spi1_hw_ready) {
+									uint16_t nbytes = (uint16_t)(bcnt >> 3);
+									spi_dummy_tx = (wdata & 0x80U) ? 0xFFU : 0x00U;
+									spi1_dma_burst(NULL, NULL, nbytes, 1);
+									spi_dummy_tx = 0xFFU;
+									bcnt &= 7U;
+								}
+#endif
+								uint32_t nops = tck_fast_nops;
+								if (nops == 0U) {
+									while (bcnt--) {
+										TCK_PORT->BCR = TCK_MASK;
+										TCK_PORT->BSHR = TCK_MASK;
+									}
+								} else {
+									while (bcnt--) {
+										TCK_PORT->BCR = TCK_MASK;
+										for (uint32_t d = 0; d < nops; d++) { asm volatile ("nop"); }
+										TCK_PORT->BSHR = TCK_MASK;
+										for (uint32_t d = 0; d < nops; d++) { asm volatile ("nop"); }
+									}
+								}
+								TCK_PORT->BCR = TCK_MASK;
+							} else {
+								uint32_t nops = tck_fast_nops;
+								uint8_t bits = wdata;
+								if (nops == 0U) {
+									while (bcnt--) {
+										TCK_PORT->BCR = TCK_MASK;
+										if (bits & 0x01U) {
+											TMS_PORT->BSHR = TMS_MASK;
+										} else {
+											TMS_PORT->BCR = TMS_MASK;
+										}
+										TCK_PORT->BSHR = TCK_MASK;
+										bits >>= 1;
+									}
+								} else {
+									while (bcnt--) {
+										TCK_PORT->BCR = TCK_MASK;
+										if (bits & 0x01U) {
+											TMS_PORT->BSHR = TMS_MASK;
+										} else {
+											TMS_PORT->BCR = TMS_MASK;
+										}
+										for (uint32_t d = 0; d < nops; d++) { asm volatile ("nop"); }
+										TCK_PORT->BSHR = TCK_MASK;
+										bits >>= 1;
+										for (uint32_t d = 0; d < nops; d++) { asm volatile ("nop"); }
+									}
+								}
+								TCK_PORT->BCR = TCK_MASK;
+							}
+							break;
+						}
 						jtag_trans_func = NULL;
 						if (!(m_cmd & (CF_WTDI | CF_RTDO | CF_WTMS))) {
 							jtag_write(MPSSE_BADCOMMAND_HEAD);
