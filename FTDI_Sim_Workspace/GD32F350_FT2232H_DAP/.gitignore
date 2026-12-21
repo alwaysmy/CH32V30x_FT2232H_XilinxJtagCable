@@ -1,0 +1,11 @@
+build/
+build-*/
+*.elf
+*.bin
+*.hex
+*.lst
+*.map
+*.o
+*.d
+.vscode/
+*.bak
