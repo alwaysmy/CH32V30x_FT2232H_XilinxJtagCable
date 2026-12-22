@@ -18,6 +18,9 @@
   - `boot_hw_device`（Boot from Configuration Memory Device）：PASS，耗时 **`260 ms`**，`CRC_ERROR = 0`。
   - `xsdb fpga -f` 30 MHz 连续 5 次下载压测：**5/5 PASS**（`2,324–2,999 ms`，**`679–875.7 KiB/s`**）；6 MHz (`203.6 KiB/s`) / 15 MHz (`491.4 KiB/s`) 全部 PASS。
   - 底层 D2XX 复测：512 KB `0x39` 全双工 BYPASS @ 6/15/30 MHz **0 误码**（30 MHz **`450.0 KiB/s`**）；2 MB `0x19` 纯发 6/15/30 MHz 各 3 轮 **9/9 PASS**（30 MHz **`930.5 KiB/s`**）；DWC2 异常计数 `g_out_discard_bytes = 0`, `g_in_recov = 0`。
+- **Zynq-7020 真实 QSPI Flash 30 MHz 闭环与双口 Flash 并发回归** (`scripts/test_zynq7020_qspi_gd32.tcl`):
+  - `71CCCBA` → `xc7z020` (`0x23727093`) + Winbond `W25Q256` (`0x1940EF00`, 32 MB) @ 30 MHz：4 KiB 备份 (`2,509 ms`) → 擦除查空 (`86 ms`) → 写入校验 (`2,717 ms / 2,463 ms`, 0 误码) → 还原全通。
+  - **双口重负载真并发**：`71CCCBA` 30 MHz Zynq-7020 QSPI Flash 4 KiB 全流程擦写校验与 `GD71CCCBW` 连续 4/4 轮 STM32G031 4 KiB Flash 擦写同时运行 0 误码通过；`verify_dual_jtag_swd.py` 20/20 + 20/20 (`0.38 s`) PASS。
 - **完整开发文档与变更日志**：新增 `README.md`、`docs/DESIGN.md`、`CHANGELOG.md`，并清理 `build_options.cmake` 中过时的 `GD32_SYSCLK_MHZ=96` 注释。
 
 ---

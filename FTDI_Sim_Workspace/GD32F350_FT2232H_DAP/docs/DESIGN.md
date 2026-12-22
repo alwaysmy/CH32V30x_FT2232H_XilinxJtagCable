@@ -124,9 +124,10 @@ GD32F350 的 Synopsys DWC2 USBFS 内核内置 1,280 B **单口共享 FIFO SRAM**
 
 ### 已通过的全量验证
 - **FPGA JTAG 下载与启动**：Vivado 2023.1.1 Hardware Manager `program_hw_devices` @ 30 MHz（`2,319 ms`, `877.5 KiB/s`, `DONE=1, CRC_ERROR=0`）+ `boot_hw_device`（`260 ms`, 成功）；`xsdb fpga -f` 6/15/30 MHz 全扫频 + 30 MHz 5 连烧 **5/5 PASS**（`679–875.7 KiB/s`）。
+- **Zynq-7020 真实 QSPI Flash 擦写校验**：在带 Winbond `W25Q256` (`JEDEC_ID=0x1940EF00`, 32 MB) 的 `XC7Z020` 板卡上以 **30 MHz** 完成 4 KiB 备份 → 擦除查空 (`86 ms`) → 写入校验 (`2,717 ms / 2,463 ms`, 0 误码) → 无损还原全闭环（`scripts/test_zynq7020_qspi_gd32.tcl`）。
 - **底层 MPSSE 位精确度**：512 KB `0x39` 全双工 BYPASS @ 6/15/30 MHz **0 误码**；2 MB `0x19` 纯发送 @ 6/15/30 MHz 各 3 轮 **9/9 PASS**（30 MHz **`930.5 KiB/s`**，达 USB 1.1 FS 19 pkt/ms 规范极限的 78.4%）。
-- **SWD 调试与烧录**：STM32G031 1–36 MHz 扫频 100% 通过、400 KiB 连续压测 0 误码、4 KiB Flash 无损擦写校验通过。
-- **真并发**：`verify_dual_jtag_swd.py` JTAG + SWD 同时交叉读写 0 误码通过。
+- **SWD 调试、烧录与 Flash 启动**：STM32G031 1–36 MHz 扫频 100% 通过、400 KiB 连续压测 0 误码、4 KiB Flash 无损擦写校验（写 `31.12 KiB/s` / 校验 `163.19 KiB/s`）及 `reset` 后从 Flash 正常运行验证通过。
+- **双口重负载真并发**：`verify_dual_jtag_swd.py` (`0.38 s`, 20/20 + 20/20 PASS)；**双口 Flash 同时并发**：`71CCCBA` 30 MHz Zynq-7020 QSPI Flash 4 KiB 擦写校验与 `GD71CCCBW` 连续 4/4 轮 STM32G031 Flash 擦写同时运行 0 误码、0 断连。
 
-### 已知物理测试板边界（非固件缺陷）
-- 当前 `71CCCBA` 所接 `XC7Z010` 测试板启动模式为 `BOOT_MODE = 0x05`（SD 卡启动），且 `MIO1..6` 上未焊/无响应 QSPI Flash（`0x9F` 读 JEDEC ID 随上拉开关呈全 0/全 F），因此未能在此板上执行真实 QSPI Flash 擦写闭环；换接带 QSPI Flash 的 `XC7Z020` 或 `XC7A35T` 板卡即可直接运行 `FTDI_Sim_Workspace/tests/test_zynq_qspi_jtag.tcl` 完成 Flash 擦写验证。
+### Windows 驱动排障提示（`WinUsb Device` 名称异常）
+- 若在设备管理器中看到 `MI_02` 显示为通用 `WinUsb Device` 而非 `XLink GD32 CMSIS-DAP v2`，通常是本机预先安装过第三方通用 `winusb.inf`（如 DJI / Windows Phone 等）抢占了 `USB\MS_COMP_WINUSB` 兼容 ID。在设备管理器中右键该设备 → 更新驱动程序 → 浏览计算机 → 从列表中选取微软原生 **`WinUSB 设备` (`Microsoft / winusb.inf`)** 即可恢复显示 `XLink GD32 CMSIS-DAP v2`。

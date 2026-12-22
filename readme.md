@@ -22,7 +22,7 @@
   - `.NET 9` WPF + `PerMonitorV2` High-DPI，内置原生 C# WinUSB IAP 源码，集成 **Tab 1 固件升级与诊断**（D2XX 软触发 + 无头 CLI）、**Tab 2 引脚与编译配置生成器**（自动冲突检测生成 `board_cfg.h`/`build_options.cmake`）以及 **Tab 3 硬件设计参考（原理图与接线指南）**。
 - **GD32F350G8 低成本 QFN28 二合一衍生工程 (`FTDI_Sim_Workspace/GD32F350_FT2232H_DAP/`)**：
   - 基于 **GD32F350G8**（Cortex-M4 @ 默认 **120 MHz**，64 KB Flash / 8 KB SRAM，USBFS 12 Mbps，仅 4 物理端点 `EP0–EP3` + 1,280 B 单口共享 FIFO SRAM），在官方 `ftdibus.sys` + 免驱 WinUSB 下实现 **FT2232H JTAG (`MI_00`) + CMSIS-DAP v2 (`MI_02`) 真并发二合一**（实测占用 Flash `25.3 KB` / SRAM `5.07 KB`）。
-  - 实板验证：Vivado 2023.1.1 @ **30 MHz** 烧录 2.08 MB Zynq XC7Z010 `.bit` **`2.32 s` (`877.5 KiB/s`)** + `boot_hw_device` PASS；2 MB `0x19` 纯发 **`930.5 KiB/s`**；STM32G031 SWD **1–36 MHz 全通**（OpenOCD 写 `215.7 KiB/s` / 读 **`217.6 KiB/s`**）；JTAG + SWD 真并发零误码。
+  - 实板验证：Vivado 2023.1.1 @ **30 MHz** 烧录 2.08 MB Zynq XC7Z010 `.bit` **`2.32 s` (`877.5 KiB/s`)** + `boot_hw_device` PASS；Zynq-7020 QSPI Flash (`W25Q256`) **30 MHz** 4 KiB 读/擦/写/校验/还原全通；2 MB `0x19` 纯发 **`930.5 KiB/s`**；STM32G031 SWD **1–36 MHz 全通**（OpenOCD 写 `215.7 KiB/s` / 读 **`217.6 KiB/s`**）；**Zynq-7020 QSPI Flash 与 STM32G031 Flash 双口重负载同时并发 0 误码通过**。
 
 ## 实测速度对比
 
@@ -46,7 +46,7 @@
 | **OpenOCD 读速** | **`1,545.0 KiB/s`** | `217.6 KiB/s` |
 | **pyOCD 写 / 读速** | **`905.3 / 623.2 KiB/s`** | `180.1 / 183.8 KiB/s` |
 | **稳定 SWCLK 上限** | **RP2040 `48 MHz`** / **GD32 `42 MHz`** / **STM32 `36 MHz`** / **AG32 `9.0 MHz`** | **STM32 `36 MHz`** |
-| **多通道并发** | **JTAG + UART + SWD** 三路并发 0 误码 | **JTAG + SWD** 二路并发 0 误码 |
+| **多通道并发** | **JTAG + UART + SWD** 三路并发 0 误码 | **JTAG (30 MHz QSPI Flash) + SWD (Flash)** 双口重负载并发 0 误码 |
 
 ## Windows 驱动使用与切换说明
 

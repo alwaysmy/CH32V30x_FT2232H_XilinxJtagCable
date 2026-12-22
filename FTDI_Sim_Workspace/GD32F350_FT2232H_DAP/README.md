@@ -93,7 +93,8 @@ pyocd flash -u <Air32_UID> -t gd32f350g8 --connect attach -f 100k `
 | **D2XX 512 KB `0x39` 全双工 BYPASS** | Zynq `XC7Z010` | 6/15/30 MHz 全部 **0 误码**；30 MHz **`450.0 KiB/s`** | PASS |
 | **D2XX 2 MB `0x19` 纯发送流** | Zynq `XC7Z010` (每挡 3 轮) | 6 MHz `218.4` / 15 MHz `627.2` / **30 MHz `930.5 KiB/s`**（9/9 PASS） | PASS |
 | **SWD 扫频与压力测试 (`GD71CCCBW`)** | `STM32G031` (OpenOCD / pyOCD) | **1–36 MHz 100% PASS**；OpenOCD 写 SRAM **`215.7 KiB/s`** / 读 Flash **`217.6 KiB/s`**；pyOCD 写 `180.1` / 读 `183.8 KiB/s`；400 KiB 连续压测 `177.0 KiB/s` 0 错 | PASS |
-| **JTAG + SWD 真并发压测** | `XC7Z010` + `STM32G031` | `verify_dual_jtag_swd.py` 20/20 JTAG + 20/20 SWD 0 误码 | PASS |
+| **JTAG + SWD 真并发压测** | `XC7Z020` + `STM32G031` | `verify_dual_jtag_swd.py` 20/20 JTAG + 20/20 SWD (`0.38 s`)；**双口重负载 Flash 并发**：`71CCCBA` 30 MHz QSPI Flash 4 KiB 擦写校验与 `GD71CCCBW` 4/4 轮 STM32G031 Flash 擦写同时 0 误码通过 | PASS |
+| **Zynq-7020 QSPI Flash 30 MHz 擦写** | `XC7Z020` + Winbond `W25Q256` (`0x1940EF00`) | 4 KiB 备份 (`2.51 s`) → 擦除查空 (`86 ms`) → 写入校验 (`2.72 s / 2.46 s`, 0 误码) → 无损还原 | PASS |
 
 ---
 
@@ -103,5 +104,6 @@ pyocd flash -u <Air32_UID> -t gd32f350g8 --connect attach -f 100k `
 |---|---|
 | `scripts/test_zynq_fpga_dl.tcl` | `xsdb` 6/15/30 MHz Zynq-7010 真实 `.bit` 下载与 `DONE` 校验 |
 | `scripts/test_vivado_boot_device.tcl` | Vivado Hardware Manager 30 MHz `program_hw_devices` + `boot_hw_device` 回归 |
+| `scripts/test_zynq7020_qspi_gd32.tcl` | `xsdb` 30 MHz Zynq-7020 QSPI Flash (`W25Q256`) 4 KiB 读/擦/写/校验/还原回归 |
 | `scripts/verify_dual_jtag_swd.py` | FTDI JTAG + WinUSB CMSIS-DAP v2 真并发交叉压测 |
 | `scripts/bench_deep_stress.py` | D2XX `0x19` / `0x39` 大包吞吐与位精确度压测 |
