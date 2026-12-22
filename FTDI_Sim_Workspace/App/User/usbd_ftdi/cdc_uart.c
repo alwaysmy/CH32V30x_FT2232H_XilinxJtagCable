@@ -212,9 +212,9 @@ static uint8_t uart_in_commit_locked(uint8_t busid, uint8_t allow_empty)
 
 static uint8_t uart_in_commit(uint8_t busid, uint8_t allow_empty)
 {
-	NVIC_DisableIRQ(USBHS_IRQn);
+	usbhs_irq_mask_fast();
 	uint8_t ret = uart_in_commit_locked(busid, allow_empty);
-	NVIC_EnableIRQ(USBHS_IRQn);
+	usbhs_irq_unmask_fast();
 	return ret;
 }
 
@@ -401,21 +401,23 @@ void cdc_uart_poll(uint8_t busid)
 {
 	uint32_t gen = uart_reset_gen;
 
-	/* 1. 检查 TX DMA 完成且 TXE=1（确认末字节已移入移位寄存器，避免新 DMA 覆写 DATAR） */
-	NVIC_DisableIRQ(USBHS_IRQn);
-	if (uart_reset_gen != gen) {
-		NVIC_EnableIRQ(USBHS_IRQn);
-		return;
-	}
+	/* 1. 检查 TX DMA 完成且 TXE=1（仅在 DMA 忙时关中断，空闲路径零 PFIC/fence.i 开销） */
 	if (utx_dma_busy) {
-		if (XLINK_UART_TX_DMA_DONE() && (XLINK_UART->STATR & USART_FLAG_TXE)) {
-			XLINK_UART_TX_DMA_CH->CFGR = 0;
-			XLINK_UART_TX_DMA_CLR();
-			utx_rp = utx_next_rp;
-			utx_dma_busy = 0;
+		usbhs_irq_mask_fast();
+		if (uart_reset_gen != gen) {
+			usbhs_irq_unmask_fast();
+			return;
 		}
+		if (utx_dma_busy) {
+			if (XLINK_UART_TX_DMA_DONE() && (XLINK_UART->STATR & USART_FLAG_TXE)) {
+				XLINK_UART_TX_DMA_CH->CFGR = 0;
+				XLINK_UART_TX_DMA_CLR();
+				utx_rp = utx_next_rp;
+				utx_dma_busy = 0;
+			}
+		}
+		usbhs_irq_unmask_fast();
 	}
-	NVIC_EnableIRQ(USBHS_IRQn);
 
 	/* 2. 将 USB OUT 包搬入 UART TX 环形缓冲（空间不足时保持 USB NAK 反压，不丢字节） */
 	if (uart_out_ready) {
@@ -431,48 +433,50 @@ void cdc_uart_poll(uint8_t busid)
 			if (len > first) {
 				memcpy(&uart_tx_ring[0], uart_usb_out_buf + first, len - first);
 			}
-			NVIC_DisableIRQ(USBHS_IRQn);
+			usbhs_irq_mask_fast();
 			if (uart_reset_gen != gen) {
-				NVIC_EnableIRQ(USBHS_IRQn);
+				usbhs_irq_unmask_fast();
 				return;
 			}
 			utx_wp = (uint16_t)((wp + len) & (UART_TX_RING_SIZE - 1));
 			uart_out_ready = 0;
 			uart_out_len = 0;
 			cdc_uart_out_start(busid);
-			NVIC_EnableIRQ(USBHS_IRQn);
+			usbhs_irq_unmask_fast();
 		}
 	} else if (!uart_out_armed) {
-		NVIC_DisableIRQ(USBHS_IRQn);
+		usbhs_irq_mask_fast();
 		if (uart_reset_gen == gen) {
 			cdc_uart_out_start(busid);
 		}
-		NVIC_EnableIRQ(USBHS_IRQn);
+		usbhs_irq_unmask_fast();
 	}
 
-	/* 3. 启动下一段 UART TX DMA（临界区保护，防止 Bus Reset ISR 抢占后误启旧数据 DMA） */
-	NVIC_DisableIRQ(USBHS_IRQn);
-	if (uart_reset_gen != gen) {
-		NVIC_EnableIRQ(USBHS_IRQn);
-		return;
-	}
+	/* 3. 启动下一段 UART TX DMA（仅在有待发数据且 DMA 空闲时关中断，防止 Bus Reset 竞态） */
 	if (!utx_dma_busy && (utx_rp != utx_wp)) {
-		uint16_t contig = (utx_wp > utx_rp) ? (utx_wp - utx_rp) : (UART_TX_RING_SIZE - utx_rp);
-		if (contig > 512U) contig = 512U;
-		utx_next_rp = (uint16_t)((utx_rp + contig) & (UART_TX_RING_SIZE - 1));
+		usbhs_irq_mask_fast();
+		if (uart_reset_gen != gen) {
+			usbhs_irq_unmask_fast();
+			return;
+		}
+		if (!utx_dma_busy && (utx_rp != utx_wp)) {
+			uint16_t contig = (utx_wp > utx_rp) ? (utx_wp - utx_rp) : (UART_TX_RING_SIZE - utx_rp);
+			if (contig > 512U) contig = 512U;
+			utx_next_rp = (uint16_t)((utx_rp + contig) & (UART_TX_RING_SIZE - 1));
 
-		XLINK_UART_TX_DMA_CH->CFGR = 0;
-		XLINK_UART_TX_DMA_CLR();
-		XLINK_UART->STATR &= (uint16_t)(~USART_FLAG_TC);
-		XLINK_UART_TX_DMA_CH->PADDR = (uint32_t)&XLINK_UART->DATAR;
-		XLINK_UART_TX_DMA_CH->MADDR = (uint32_t)&uart_tx_ring[utx_rp];
-		XLINK_UART_TX_DMA_CH->CNTR  = contig;
-		XLINK_UART_TX_DMA_CH->CFGR  = DMA_DIR_PeripheralDST | DMA_MemoryInc_Enable |
-		                              DMA_PeripheralDataSize_Byte | DMA_MemoryDataSize_Byte |
-		                              DMA_Priority_Medium | 0x0001U;
-		utx_dma_busy = 1;
+			XLINK_UART_TX_DMA_CH->CFGR = 0;
+			XLINK_UART_TX_DMA_CLR();
+			XLINK_UART->STATR &= (uint16_t)(~USART_FLAG_TC);
+			XLINK_UART_TX_DMA_CH->PADDR = (uint32_t)&XLINK_UART->DATAR;
+			XLINK_UART_TX_DMA_CH->MADDR = (uint32_t)&uart_tx_ring[utx_rp];
+			XLINK_UART_TX_DMA_CH->CNTR  = contig;
+			XLINK_UART_TX_DMA_CH->CFGR  = DMA_DIR_PeripheralDST | DMA_MemoryInc_Enable |
+			                              DMA_PeripheralDataSize_Byte | DMA_MemoryDataSize_Byte |
+			                              DMA_Priority_Medium | 0x0001U;
+			utx_dma_busy = 1;
+		}
+		usbhs_irq_unmask_fast();
 	}
-	NVIC_EnableIRQ(USBHS_IRQn);
 
 	/* 4. 采样 UART 硬件错误标志 (ORE/FE/PE/NE) 并映射到 FTDI Line Status 字节 */
 	uint16_t st = XLINK_UART->STATR;
@@ -513,14 +517,14 @@ void cdc_uart_poll(uint8_t busid)
 		uint16_t take = (avail < space) ? avail : space;
 		memcpy(&uart_usb_in_buf[slot][fill_off], &uart_rx_dma_buf[rx_off], take);
 
-		NVIC_DisableIRQ(USBHS_IRQn);
+		usbhs_irq_mask_fast();
 		if (uart_reset_gen != gen) {
-			NVIC_EnableIRQ(USBHS_IRQn);
+			usbhs_irq_unmask_fast();
 			return;
 		}
 		uin_fill_len = (uint16_t)(fill_off + take);
 		urx_rp = (uint16_t)((rx_off + take) & (UART_RX_DMA_SIZE - 1));
-		NVIC_EnableIRQ(USBHS_IRQn);
+		usbhs_irq_unmask_fast();
 
 		if (uin_fill_len >= mps) {
 			uart_in_commit(busid, 0);
@@ -533,9 +537,9 @@ void cdc_uart_poll(uint8_t busid)
 	if (uin_fill_len >= mps) {
 		uart_in_commit(busid, 0);
 	} else if (uin_rp != uin_wp) {
-		NVIC_DisableIRQ(USBHS_IRQn);
+		usbhs_irq_mask_fast();
 		uart_in_kick_locked(busid);
-		NVIC_EnableIRQ(USBHS_IRQn);
+		usbhs_irq_unmask_fast();
 	}
 }
 

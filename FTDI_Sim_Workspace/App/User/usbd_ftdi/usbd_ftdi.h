@@ -20,7 +20,56 @@
 #define USB_FS_PACKET_SIZE 64
 
 extern volatile uint16_t g_usb_mps;
+extern uint8_t jtag_resp_buf[2][1024];
+extern volatile uint8_t jtag_fill_idx;
+extern volatile int jtag_resp_size;
 int ftdi_jtag_ctrl_pending(void);
+void jtag_write(uint8_t byte);
+void jtag_write_bulk(const uint8_t *src, int len);
+
+/* 直接写 PFIC->IRER/IENR 屏蔽 USBHS 中断，避免 NVIC_DisableIRQ 内置 fence.i 冲刷 I-Cache */
+static inline void usbhs_irq_mask_fast(void)
+{
+    PFIC->IRER[(uint32_t)USBHS_IRQn >> 5] = (1U << ((uint32_t)USBHS_IRQn & 0x1FU));
+    __asm volatile ("" ::: "memory");
+}
+
+static inline void usbhs_irq_unmask_fast(void)
+{
+    __asm volatile ("" ::: "memory");
+    PFIC->IENR[(uint32_t)USBHS_IRQn >> 5] = (1U << ((uint32_t)USBHS_IRQn & 0x1FU));
+}
+
+/* 热路径内联 1B / 4B 响应回写：不跨包边界且未满时零函数调用直接落盘 */
+static inline void jtag_write_fast(uint8_t byte)
+{
+    int sz = jtag_resp_size;
+    uint32_t mps = g_usb_mps;
+    uint32_t off = (uint32_t)sz & (mps - 1U);
+    if (off != 0U && (sz + 1) < (int)(mps * 2U)) {
+        jtag_resp_buf[jtag_fill_idx][sz] = byte;
+        jtag_resp_size = sz + 1;
+        return;
+    }
+    jtag_write(byte);
+}
+
+static inline void jtag_write_bulk4_fast(const uint8_t *src)
+{
+    int sz = jtag_resp_size;
+    uint32_t mps = g_usb_mps;
+    uint32_t off = (uint32_t)sz & (mps - 1U);
+    if (off != 0U && (off + 4U) <= mps && (sz + 4) < (int)(mps * 2U)) {
+        uint8_t *dst = &jtag_resp_buf[jtag_fill_idx][sz];
+        dst[0] = src[0];
+        dst[1] = src[1];
+        dst[2] = src[2];
+        dst[3] = src[3];
+        jtag_resp_size = sz + 4;
+        return;
+    }
+    jtag_write_bulk(src, 4);
+}
 
 /******************************************/
 #define FT2232H_PID 0x6010

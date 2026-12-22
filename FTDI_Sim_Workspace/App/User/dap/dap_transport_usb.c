@@ -167,8 +167,10 @@ void dap_transport_poll(uint8_t busid, uint8_t in_ep, uint8_t out_ep)
         return;
     }
 
-    /* Self-heal any previously deferred RX arm or queued TX kick independently of new RX. */
-    {
+    /* Self-heal any previously deferred RX arm or queued TX kick independently of new RX.
+     * Fast-check outside lock so idle DAP does not flush I-Cache (fence.i) every main-loop tick. */
+    if ((!s_tx_busy && (s_tx_tail != s_tx_head)) ||
+        (!s_rx_armed && ((s_rx_head - s_rx_tail) < DAP_PACKET_COUNT))) {
         uint32_t irq_state = dap_usb_irq_lock();
         dap_try_kick_tx_locked(busid, in_ep);
         dap_try_arm_rx_locked(busid, out_ep);

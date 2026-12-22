@@ -708,3 +708,28 @@
   - D2XX 16 KiB×16：TX(`0x19`) = **`4,092.6 KiB/s`** (`4,190.9 KB/s`)，FD(`0x39`, real BYPASS) = **`1,580.9 KiB/s`** (`1,618.9 KB/s`)，0 误码；
   - D2XX 32 KiB×8：TX(`0x19`) = **`4,101.0 KiB/s`** (`4,199.4 KB/s`)，FD(`0x39`, real BYPASS) = **`1,385.0 KiB/s`** (`1,418.3 KB/s`)，0 误码；
   - `xsdb` 链扫描正常识别 `Always TST 19E80DA` -> `xc7a35t (idcode 0362d093)`（无 ARM APU，不执行 OCM 读）。
+
+
+#### 21.6.3 `xsdb` 6 项微优化实测（`PMODMaster`, `XL1549C1W`）与驱动/协议核查记录（2026-12-22）
+- **优化内容**（`App/User/dap/dap_transport_usb.c`、`App/User/usbd_ftdi/cdc_uart.c`、`App/User/usbd_ftdi/ftdi_mpsse.c`、`App/User/usbd_ftdi/usbd_ftdi.c`、`App/User/usbd_ftdi/usbd_ftdi.h`，经多模型独立评审共识后落地）：
+  1. **快速 USBHS 中断屏蔽**：新增 `usbhs_irq_mask_fast()` / `usbhs_irq_unmask_fast()` 直接写 `PFIC->IRER/IENR`，消除高频临界区调用 `NVIC_DisableIRQ` 触发 `fence.i` 冲刷 I-Cache 的开销；
+  2. **热路径内联响应回写**：新增 `jtag_write_fast()` / `jtag_write_bulk4_fast()`，在未跨 USB 包边界且缓冲未满时零函数调用直接写入响应缓冲；
+  3. **主循环空闲快跳**：在 `jtag_handle()`、`cdc_uart_poll()`、`dap_transport_poll()` 入口增加无事件快速返回，降低三通道并发空转开销；
+  4. **GPIO 配置寄存器单次写恢复**：SPI1 短包复用切回 GPIO 时用预缓存 `saved_cfg` 单次写恢复 `GPIOA->CFGLR`，省去每 4 KiB 数千次 APB2 读-改-写；
+  5. **36 MHz 短包 2-in-flight 流水线**：`spi1_dma_burst()` 对 4 B 级全双工短包采用预压入 + 背靠背 TX/RX 流水，压缩字节间总线气泡；
+  6. **快路径入口条件合并**：在 `MPSSE_IDLE` 中将 `jtag_delay_value == 1`、非 loopback、方向位与 `spi1_hw_ready` 合并为 `fast_env` 单次判定，配合 `switch (m_cmd)` 派发。
+- **`PMODMaster`（`CH32V307RCT6`, `XL1549C1W` / `1549C1A`, USB-HS + SPI1 36 MHz）实连 `HelloFPGA-7020`（`XC7Z020`）优化前后对比**：
+
+| 测试项 | 初始基线（`73439a7`） | 上一轮（`c1a67c1`） | 本轮微优化 | 较 `c1a67c1` 提升 | 较 `73439a7` 累计提升 | 校验 |
+|---|---:|---:|---:|---:|---:|---|
+| Vivado `xsdb` 4 KiB OCM Read @ `6 MHz` | `118.5 KiB/s` | `150.5 KiB/s` | **`169.5 KiB/s`** | **+12.6%** | **+43.0%** | 0 err |
+| Vivado `xsdb` 4 KiB OCM Read @ `10 MHz` | `116.0 KiB/s` | `151.6 KiB/s` | **`193.1 KiB/s`** | **+27.4%** | **+66.5%** | 0 err |
+| Vivado `xsdb` 4 KiB OCM Read @ `15 MHz` | `129.4 KiB/s` | `198.8 KiB/s` | **`235.1 KiB/s`** | **+18.3%** | **+81.7%** | 0 err |
+| Vivado `xsdb` 4 KiB OCM Read @ `30 MHz` | `137.1 KiB/s` | `224.6 KiB/s` (`17.809 ms/次`) | **`264.8 KiB/s`** (`15.103 ms/次`) | **+17.9%** | **+93.1%** | 0 err |
+| Vivado `xsdb` 20×4 KiB 连续压测 @ `30 MHz` | — | — | **`252.5 KiB/s`** | — | — | 20/20 PASS, 0 err |
+
+- **`A7_CH32V305`（`XL19E80D`）状态备注**：当前保留现场未动、未刷写、未回归（待接入 WCH-Link 后做只读 PC/栈核查，地址清单已保留于 `docs/AUDIT_A7_REGRESSION_GPT_LOW.md`）。
+- **FTDI 官方驱动 EP0 Vendor 请求能力与 MPSSE `0xF0` 合规性核查结论**（基于本机 `ftd2xx.dll v3.2.21.1` / `ftdibus.sys v2.12.36.20` 静态导出表与分发逻辑分析，未触碰硬件）：
+  - `ftd2xx.dll` 导出了 4 个未文档化（Undocumented）接口：`FT_VendorCmdGet`（IOCTL `0x2201ec` → 固定 `bRequest=0x20`, `bmRequestType=0xC0`）、`FT_VendorCmdSet`（`0x2201e8` → 固定 `bRequest=0x21`, `bmRequestType=0x40`）、`FT_VendorCmdGetEx`（`0x2201f4` → 固定 `bRequest=0x22`, `bmRequestType=0xC0`）、`FT_VendorCmdSetEx`（`0x2201f0` → 固定 `bRequest=0x23`, `bmRequestType=0x40`），单次载荷上限 `128 B`，`wValue` 由调用方控制（8-bit / 16-bit），多通道设备（如 `FT2232H`）由驱动自动填 `wIndex=通道号`。
+  - `ftdibus.sys` 不支持调用方任意指定 `bRequest`；且固件此前选用的 `0x93`/`0x95` 在 `ftdibus.sys` 内部已被 FTDI 自身占用（`0x14000b936`、`0x14000bb0c`）。若后续希望经官方 D2XX 驱动走 EP0 跳转 Bootloader，应改用 `bRequest=0x21/0x23` 配合专属 `wValue` + 魔术字载荷。
+  - MPSSE 带内 `0xF0` 不与 AN_108 任何官方指令冲突；但严格按 AN_108 §3.1，未知高位指令应立即回 `0xFA <op>`，而当前 `MPSSE_CUSTOM_F0` 会等待接收后续 4 字节后再在不匹配时回 `0xFA 0xF0`（主流工具仅用 `0xAA`/`0xAB` 同步，实战无冲突，属已知边界条件）。

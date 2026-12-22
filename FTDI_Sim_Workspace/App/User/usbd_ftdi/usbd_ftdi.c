@@ -373,14 +373,14 @@ const struct usb_descriptor FTlink_descriptor = {
 /************************************需要用户修改******************************************/
 volatile uint16_t g_usb_mps = USB_PACKET_SIZE;
 static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t jtag_req_buf[2][JTAG_OUT_SIZE];
-static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t jtag_resp_buf[2][JTAG_IN_BUF_SIZE];
+USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t jtag_resp_buf[2][JTAG_IN_BUF_SIZE];
 static volatile uint32_t jtag_req_size = 0;
 static volatile uint8_t  jtag_out_rx_idx = 0;
 static volatile uint8_t  jtag_out_rd_idx = 0;
 static volatile uint32_t jtag_out_len[2] = {0, 0};
 static volatile uint8_t  jtag_out_full[2] = {0, 0};
 static volatile uint8_t  jtag_out_armed = 0;
-static volatile uint8_t  jtag_fill_idx = 0;
+volatile uint8_t  jtag_fill_idx = 0;
 volatile int jtag_resp_size = 2;
 volatile int jtag_write_busy = 0;
 
@@ -542,9 +542,9 @@ static void jtag_in_submit(uint8_t busid, uint8_t wait_if_busy)
 		}
 	}
 
-	NVIC_DisableIRQ(USBHS_IRQn);
+	usbhs_irq_mask_fast();
 	if (jtag_write_busy) {
-		NVIC_EnableIRQ(USBHS_IRQn);
+		usbhs_irq_unmask_fast();
 		return;
 	}
 	uint8_t tx_idx = jtag_fill_idx;
@@ -561,14 +561,14 @@ static void jtag_in_submit(uint8_t busid, uint8_t wait_if_busy)
 			*(uint16_t *)&jtag_resp_buf[jtag_fill_idx][0] = STATUS_WORD;
 			jtag_resp_size = 2;
 		}
-		NVIC_EnableIRQ(USBHS_IRQn);
+		usbhs_irq_unmask_fast();
 		return;
 	}
 	jtag_fill_idx ^= 1;
 	*(uint16_t *)&jtag_resp_buf[jtag_fill_idx][0] = STATUS_WORD;
 	jtag_resp_size = 2;
 	dbg_cnt_flush_ok++;
-	NVIC_EnableIRQ(USBHS_IRQn);
+	usbhs_irq_unmask_fast();
 
 	/* 快照 EP1 IN 硬件寄存器状态 */
 	dbg_ep1_tx_ctrl = *(volatile uint8_t  *)(0x40023400 + 0xDE);
@@ -670,11 +670,13 @@ void jtag_handle(void)
 {
 	uint8_t idx = jtag_out_rd_idx;
 	if (!jtag_out_full[idx]) {
-		NVIC_DisableIRQ(USBHS_IRQn);
 		if (!jtag_out_armed && !jtag_out_full[jtag_out_rx_idx]) {
-			jtag_out_start(0);
+			usbhs_irq_mask_fast();
+			if (!jtag_out_armed && !jtag_out_full[jtag_out_rx_idx]) {
+				jtag_out_start(0);
+			}
+			usbhs_irq_unmask_fast();
 		}
-		NVIC_EnableIRQ(USBHS_IRQn);
 		return;
 	}
 	dbg_cnt_handle++;
@@ -687,12 +689,12 @@ void jtag_handle(void)
 	jtag_out_rd_idx = (uint8_t)(idx ^ 1U);
 
 	/* 释放当前缓冲并原子检查是否需立即发起下一次 USB OUT 接收 */
-	NVIC_DisableIRQ(USBHS_IRQn);
+	usbhs_irq_mask_fast();
 	jtag_out_full[idx] = 0;
 	if (!jtag_out_armed && !jtag_out_full[jtag_out_rx_idx]) {
 		jtag_out_start(0);
 	}
-	NVIC_EnableIRQ(USBHS_IRQn);
+	usbhs_irq_unmask_fast();
 }
 
 
