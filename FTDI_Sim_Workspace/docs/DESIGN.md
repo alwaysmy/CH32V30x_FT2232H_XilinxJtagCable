@@ -223,25 +223,19 @@ CH32V307 默认主频 144 MHz 且 `SetSysClockTo144_HSE()` 将 APB1 (PCLK1) 配�
 
 ### 10.1 Windows 官方 FTDI 驱动 (`ftd2xx.dll` / `ftdibus.sys`) 二进制分析结论
 针对本机 Windows 官方驱动 `C:\Windows\System32\ftd2xx.dll`（`v3.2.21.1` / CDM `2.12.36.20`）与内核驱动 `C:\Windows\System32\drivers\ftdibus.sys`（`v2.12.36.20`）进行只读导出表与分发逻辑分析，确认：
-1. **D2XX 存在 4 个未文档化（Undocumented）EP0 Vendor 接口**：虽然《D2XX Programmer's Guide》未收录，但 `ftd2xx.h` 声明且 `ftd2xx.dll` 导出了以下 4 个函数，均通过 `FT_IoCtl` 下发给 `ftdibus.sys`（单次载荷上限 `Len <= 0x80`，即 **128 B**），并映射到固定的 USB EP0 `bRequest`：
-
-| `ftd2xx.dll` 导出函数 | IOCTL 码 | `ftdibus.sys` 固定 `bRequest` | `bmRequestType` | `wValue` / `wIndex` 约定 |
-|---|---|---|---|---|
-| `FT_VendorCmdGet(h, Req, Buf, Len)` | `0x2201ec` | `0x20` | `0xC0` (IN) | `wValue = (uint16_t)Req`，多通道设备 `wIndex = 通道号` |
-| `FT_VendorCmdSet(h, Req, Buf, Len)` | `0x2201e8` | `0x21` | `0x40` (OUT) | `wValue = (uint16_t)Req`，`wIndex = 通道号` |
-| `FT_VendorCmdGetEx(h, wVal, Buf, Len)` | `0x2201f4` | `0x22` | `0xC0` (IN) | `wValue = 16-bit wVal`，`wIndex = 通道号` |
-| `FT_VendorCmdSetEx(h, wVal, Buf, Len)` | `0x2201f0` | `0x23` | `0x40` (OUT) | `wValue = 16-bit wVal`，`wIndex = 通道号` |
-
+1. **D2XX 未文档化 `FT_VendorCmd*` 接口的隐藏芯片白名单限制（实机实锤）**：`ftd2xx.dll` 虽导出了 `FT_VendorCmdGet/Set[Ex]` 4 个未文档化接口（4 参数签名，底层映射到固定 `bRequest = 0x20..0x23`），但实机在 `FT2232H`（`bcdDevice = 0x0700`）上调用均立即返回 `FT_IO_ERROR (4)`。进一步反汇编 `ftdibus.sys v2.12.36.20` IOCTL 分发入口（`0x14000bce2..0x14000bd45` 与 `0x14000bc00..0x14000bc21`）证实：驱动在发 USB 包之前硬编码校验 `bcdDevice & 0xFF00` 白名单（仅放行 `0x1000 / 0x1400..0x1600 / 0x1800 / 0x1900 / 0x2100 / 0x2700` 等 FT-X / FT4222 / HP 系列），对 `FT2232H (0x0700)` 与 `FT232H (0x0900)` 直接在内核态返回 `STATUS_UNSUCCESSFUL (0xC0000001)`。
 2. **`ftdibus.sys` 不支持任意 `bRequest`，且 `0x93`/`0x95` 已被驱动内部占用**：遍历 `ftdibus.sys` 全部 26 处 EP0 Vendor 控制传输调用（统一经内部函数 `0x14000caa4`），不存在用户态自由指定 `bRequest` 的透传 IOCTL；并且 `bRequest = 0x93`（`0x14000b936`）与 `0x95`（`0x14000bb0c`）已被 FTDI 驱动自身占用（EEPROM/配置类请求）。
+3. **官方公开 `FT_ReadEE` (`0x90`) / `FT_WriteEE` (`0x91`) 透传 16-bit `wIndex`**：实机实测证实，`FT_ReadEE(h, dwWordOffset, &wVal)` 与 `FT_WriteEE(h, dwWordOffset, wVal)` 在 `FT2232H` 上将完整 16-bit `wIndex` 与 16-bit `wValue` 原样下发至 EP0 且不做长度截断；而真实 93C46/56/66 EEPROM 仅占 `0x0000..0x007F`（128 words），高位地址空间完全空闲。
 
-### 10.2 免驱升级与版本查询通道决策（默认切换至 EP0 `0x21`/`0x22`/`0x23`）
-综合驱动分析与协议合规要求，固件在 `App/User/usbd_ftdi/usbd_ftdi.h` 中通过 3 个编译开关明确治理历史通道：
-- **`FTDI_ENABLE_VENDOR_CMD_20_23`（默认 `1`）**：启用官方 D2XX `FT_VendorCmdGetEx`/`FT_VendorCmdSet[Ex]` 通道，完全免换驱动、不依赖设备处于 MPSSE 模式、不污染 JTAG 数据流：
-  - **版本查询**：`FT_VendorCmdGetEx(h, 0x5A1F, buf, 16)` → `bRequest = 0x22`, `wValue = 0x5A1F`, 返回 16 B 版本帧（`AC F0 <app_ver> <bl_ver> <hw_flags> <extra_intf> <uid_be> <is_hs> 55`）。
-  - **跳转 Bootloader**：`FT_VendorCmdSetEx(h, 0x5AA5, {5A, A5, B0, 07}, 4)` → `bRequest = 0x23`（同时兼容 `FT_VendorCmdSet(h, 0xA5, {5A, A5, B0, 07}, 4)` 即 `bRequest = 0x21`）。
-  - **软复位**：`FT_VendorCmdSetEx(h, 0x5AA4, {5A, A5, 52, 53}, 4)` → `bRequest = 0x23`。
-- **`FTDI_ENABLE_LEGACY_EP0_93_95`（默认 `0` 关闭）**：停用历史私有 EP0 请求 `0x93` / `0x94` / `0x95`，原因：`0x93`/`0x95` 与 `ftdibus.sys` 内部 `bRequest` 重号，且 D2XX 驱动无法下发任意 `bRequest`（此前仅 WinUSB/libusb 可触发）。
-- **`FTDI_ENABLE_MPSSE_CUSTOM_F0`（默认 `0` 关闭）**：停用历史 MPSSE 带内 `0xF0` 通道，原因：严格按 FTDI AN_108 §3.1，未知高位指令应立即返回 `0xFA <opcode>` 而不吞后续字节（`MPSSE_CUSTOM_F0` 会等待接收 4 字节），且带内方式要求设备先切入 MPSSE 模式。关闭后 `0xF0` 严格遵循 AN_108 立即回 `0xFA 0xF0`；`XLinkStudio`（`D2xxNative.cs`）优先调用 `FT_VendorCmdGetEx`/`FT_VendorCmdSetEx`，仅在面对老固件或旧版 `ftd2xx.dll` 时自动回退 `0xF0`。
+### 10.2 免驱升级与版本查询通道决策（最终采用 EEPROM 超越界 EP0 `0x90`/`0x91` 通道）
+综合驱动逆向、实机验证与协议合规要求，固件在 `App/User/usbd_ftdi/usbd_ftdi.h` 中通过 4 个编译开关明确治理各通道：
+- **`FTDI_ENABLE_EEPROM_EXT_CMD`（默认 `1`，主通道）**：采用官方公开标准 API `FT_ReadEE (0x90)` / `FT_WriteEE (0x91)` 的超越界地址空间，全 FTDI 型号/全操作系统/全驱动版本通用、纯 EP0 控制传输、不切入也不打断 MPSSE/JTAG/UART 数据通路：
+  - **版本查询**：`FT_ReadEE(h, 0x5A00..0x5A07, &word)` → 连续读 8 words（16 B，小端映射 `ftdi_fill_version_info()` 帧 `AC F0 <app_ver> <bl_ver> <hw_flags> <extra_intf> <uid_be> <is_hs> 55`，实测总耗时 `3.11 ms`）。
+  - **跳转 Bootloader**：`FT_WriteEE(h, 0x5AA5, 0xB007)` → 需同时匹配 16-bit 地址与 16-bit 魔术字（32-bit 联合校验，错值安全忽略），延迟 25 ms 待 EP0 Status ACK 后复位进 Bootloader。
+  - **软复位**：`FT_WriteEE(h, 0x5AA4, 0x5253)` → 延迟 25 ms 后软复位重启。
+- **`FTDI_ENABLE_VENDOR_CMD_20_23`（默认 `0` 关闭）**：保留 `0x21`/`0x22`/`0x23` 代码实现但默认关闭，原因：`ftdibus.sys` 内核白名单拒绝 `FT2232H (0x0700)` 与 `FT232H (0x0900)`。
+- **`FTDI_ENABLE_LEGACY_EP0_93_95`（默认 `0` 关闭）**：停用历史私有 EP0 请求 `0x93` / `0x94` / `0x95`，原因：`0x93`/`0x95` 与 `ftdibus.sys` 内部 `bRequest` 重号，且 D2XX 驱动无法下发任意 `bRequest`。
+- **`FTDI_ENABLE_MPSSE_CUSTOM_F0`（默认 `0` 关闭）**：停用历史 MPSSE 带内 `0xF0` 通道，原因：严格按 FTDI AN_108 §3.1，未知高位指令应立即返回 `0xFA <opcode>` 而不吞后续字节，且带内方式要求设备先切入 MPSSE 模式。关闭后 `0xF0` 严格回 `0xFA 0xF0`；`XLinkStudio`（`D2xxNative.cs`）优先调用 `FT_ReadEE`/`FT_WriteEE`（跳 Bootloader 前先探针读 `0x5A00 == 0xF0AC`），面对老固件自动回退 `0xF0`。
 
 ### 10.3 Bootloader V2.1.1 IAP 尾页漏写根因与防呆加固
 - **故障根因**：2026-12-22 在 `A7_CH32V305`（`XL19E80D`）通过 WCH-Link 只读 attach 确认，Flash 恰好在最后一个 256 B 页边界 `0x0800A700` 断层，整页残留旧固件机器码。由于链接脚本将 `.data` 初值段（132 B，`0x0800A724~A7A8`）排布在镜像最末尾，开机 `.data` 拷贝把旧指令码拷入了 `jtag_in_ep` / `jtag_out_ep`，导致 CherryUSB EP1 IN / EP2 OUT 回调指针均为 `NULL`（而运行期赋值的 UART 通道仍正常）。

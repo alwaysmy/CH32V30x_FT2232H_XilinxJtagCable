@@ -735,13 +735,22 @@
   - MPSSE 带内 `0xF0` 不与 AN_108 任何官方指令冲突；但严格按 AN_108 §3.1，未知高位指令应立即回 `0xFA <op>`，而当前 `MPSSE_CUSTOM_F0` 会等待接收后续 4 字节后再在不匹配时回 `0xFA 0xF0`（主流工具仅用 `0xAA`/`0xAB` 同步，实战无冲突，属已知边界条件）。
 
 
-#### 21.6.4 `A7_CH32V305`（`XL19E80D`）WCH-Link 只读现场定位、Bootloader V2.1.1 尾页防呆修复与 EP0 `0x21`/`0x22`/`0x23` 迁移（2026-12-22）
+#### 21.6.4 `A7_CH32V305`（`XL19E80D`）WCH-Link 现场定位、Bootloader V2.1.1 尾页修复与 EEPROM 超越界 EP0 (`0x90`/`0x91`) 全链路实测（2026-12-22）
 - **WCH-Link 只读现场实锤**（`WCH-Link #1` 连接 `CH32V305GBU6`，ChipID `0x305b0568`，UID `cd-ab-a0-96-a7-bc-14-ff`，无复位 `allhavereset: false`）：
   - **Flash 页边界断层**：`0x0800A6E0~A6FF` 与新镜像 `App/build_a7/CH32V30x_JtagCable.bin` 完全一致（全 `0x08`），但从 256 B 页边界 `0x0800A700` 起整页残留旧固件 RISC-V 机器码（`f7 0f 0d 47 ...`），新镜像末尾 `168 B`（含整个 `.data` 段 `0x0800A724~A7A8`）完全未写入。
-  - **RAM 因果链 100% 闭环**：开机 `.data` 拷贝将 `0x0800A770~A77F` 的旧指令码（`b7 06 00 f1 fd 16 75 8f b7 06 00 03 55 8f d8 c3`）原样写入 `jtag_in_ep` (`0x2000004C`) 与 `jtag_out_ep` (`0x20000054`)，导致 `usbd_add_endpoint()` 写错槽位、`tx_msg[1].cb (0x200005C4) == 0` 且 `rx_msg[2].cb (0x20000690) == 0`（而运行期赋值的 `tx_msg[3].cb = 0x6A1E`、`rx_msg[4].cb = 0x6DC0` 正常）；UDC `out_ep[2]` 已完整接收 6 B（`2000487C: f0 5a a5 1f 00 87`, `actual=6`），因回调为 `NULL` 被 CherryUSB 静默跳过，`UEP2_RX_CTRL=0x2A (NAK)`、`UEP1_TX_CTRL=0x02 (NAK)`、`PFIC E000E008=0x00200000`（USBHS IRQ 正常使能）。
-- **代码修复与通道治理**：
-  1. **Bootloader V2.1.1（`Bootloader/User/iap.h`、`Bootloader/User/iap.c`）**：新增 `iap_flush_pending_page()`，在 `CMD_IAP_VERIFY` 与 `CMD_IAP_END` 均强制补 `0xFF` 刷出残留 `< 256 B` 尾页（USB 与 UART 路径同步修复），失败时拒绝置 `BKP_UPGRADE_TRIAL` 与跳转。
-  2. **App EP0 管理通道迁移（`App/User/usbd_ftdi/usbd_ftdi.h/.c`、`ftdi_mpsse.c`、`tools/XLinkStudio/Services/D2xxNative.cs`）**：
-     - 新增宏 `FTDI_ENABLE_LEGACY_EP0_93_95=0` 关闭被 `ftdibus.sys` 内部占用的 `0x93`/`0x94`/`0x95`；
-     - 新增宏 `FTDI_ENABLE_MPSSE_CUSTOM_F0=0` 关闭带内 `0xF0`（使 `0xF0` 严格按 AN_108 §3.1 立即回 `0xFA 0xF0`）；
-     - 新增宏 `FTDI_ENABLE_VENDOR_CMD_20_23=1` 启用 D2XX `FT_VendorCmdGetEx (0x22, wValue=0x5A1F)` 版本查询与 `FT_VendorCmdSetEx (0x23, wValue=0x5AA5)` / `FT_VendorCmdSet (0x21, wValue=0x00A5)` 免驱跳 Bootloader，并同步更新 `XLinkStudio`（支持自动回退旧版 `0xF0`）。
+  - **RAM 因果链 100% 闭环**：开机 `.data` 拷贝将 `0x0800A770~A77F` 的旧指令码原样写入 `jtag_in_ep` (`0x2000004C`) 与 `jtag_out_ep` (`0x20000054`)，导致 `tx_msg[1].cb (0x200005C4) == 0` 且 `rx_msg[2].cb (0x20000690) == 0`（而运行期赋值的 UART `tx_msg[3].cb = 0x6A1E`、`rx_msg[4].cb = 0x6DC0` 正常）；UDC `out_ep[2]` 已收满 6 B（`f0 5a a5 1f 00 87`）但因回调为 `NULL` 永远停在 `NAK`。
+- **实机踩坑与通道最终定型**：
+  - 实机测试 `FT_VendorCmdGetEx`/`FT_VendorCmdSetEx` (`0x22`/`0x23`) 在 `FT2232H` (`19E80DA`) 上直接返回 `FT_IO_ERROR (4)`；反汇编 `ftdibus.sys v2.12.36.20` IOCTL 入口（`0x14000bce2..0x14000bd45`）证实驱动对 `bcdDevice & 0xFF00` 做硬编码白名单拦截，拒绝 `FT2232H (0x0700)` 与 `FT232H (0x0900)`。
+  - 随即改用官方公开标准 API `FT_ReadEE (0x90)` / `FT_WriteEE (0x91)` 超越界地址通道（`FTDI_ENABLE_EEPROM_EXT_CMD=1`，同步关闭 `FTDI_ENABLE_VENDOR_CMD_20_23=0`、`FTDI_ENABLE_LEGACY_EP0_93_95=0`、`FTDI_ENABLE_MPSSE_CUSTOM_F0=0`），并同步更新 `tools/XLinkStudio/Services/D2xxNative.cs`。
+- **`A7_CH32V305`（`XL19E80D` / `19E80DA` / `COM17` + 板载 `xc7a35t`）8 项全链路实机回归结果**：
+
+| 测试项 | 验证内容 | 实测结果 |
+|---|---|---|
+| 1. 标准 EEPROM + `FT_ReadEE` 查版本（非 MPSSE 态） | `ReadEE(0/1)` 完好；`ReadEE(0x5A00..0x5A07)` 读 16 B 帧 | **PASS**：`[0]=0x0801, [1]=0x0403`；版本帧耗时 **`3.11 ms`**（`V1.6.0` / `BL V2.1.1` / `HS=1` / `0x8C19E80D`） |
+| 2. MPSSE `0xF0` 停用合规 & 回环 | `0xAA` 同步、`0xF0` 严格 AN_108 §3.1 响应、`0x84/0x31/0x85` 回环 | **PASS**：`0xAA -> faaa`、`0xF0 -> faf0`、回环 `a55a3cc3` 0 误码 |
+| 3. 标准 JTAG + MPSSE 并发查版本 + UART | 板载 `xc7a35t` IDCODE；MPSSE 态下并发 `FT_ReadEE`；`COM17` 打开关闭 | **PASS**：IDCODE = **`0x0362D093`**；MPSSE 态 `FT_ReadEE` 零干扰；`COM17` 正常 |
+| 4. 错魔术字防护 + `FT_WriteEE` 软复位 | `WriteEE(0x5AA5, 0x1234)` 不应触发；`WriteEE(0x5AA4, 0x5253)` 软复位 | **PASS**：错魔术字安全忽略；软复位后 1.5 s 重枚举 App 正常 |
+| 5. `FT_WriteEE` 免驱跳 Bootloader | `WriteEE(0x5AA5, 0xB007)` -> WinUSB `VID_4348&PID_55E1` `CMD_IAP_INFO` | **PASS**：稳定枚举 `XLINK-BL` **`V2.1.1`**（`0x08005000..0x08040000`） |
+| 6. **尾页防呆回归（故意跳过 `VERIFY`）** | 对非 256 B 对齐镜像（`22,060 B`, `mod 256 = 44 B`）仅发 `ERASE->PROM->END` | **PASS**：`0.95 s` 刷完自动启动 App，`FT_ReadEE` 与 JTAG IDCODE `0x0362D093` 全部正常 |
+| 7. 标准全量 IAP 升级（含 `VERIFY`） | 再次 `FT_WriteEE` 进 BL -> `ERASE->PROM->VERIFY->END` | **PASS**：`1.02 s` 全量校验通过并启动 App，IDCODE `0x0362D093` 正常 |
+| 8. Xilinx Vivado `xsdb` / `hw_server` 兼容 | `xsdb` 连接并执行 `jtag targets` | **PASS**：正常识别 `Always TST 19E80DA` -> `xc7a35t (idcode 0362d093 irlen 6 fpga)` |

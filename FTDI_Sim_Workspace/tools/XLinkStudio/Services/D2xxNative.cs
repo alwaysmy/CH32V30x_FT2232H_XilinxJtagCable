@@ -107,13 +107,15 @@ public static class D2xxNative
     private static extern uint FT_GetQueueStatus(IntPtr ftHandle, out uint lpdwAmountInRxQueue);
 
     [DllImport("ftd2xx.dll", CallingConvention = CallingConvention.StdCall)]
-    private static extern uint FT_VendorCmdGetEx(IntPtr ftHandle, ushort wValue, [Out] byte[] buf, ushort len);
+    private static extern uint FT_ReadEE(IntPtr ftHandle, uint dwWordOffset, out ushort lpwValue);
 
     [DllImport("ftd2xx.dll", CallingConvention = CallingConvention.StdCall)]
-    private static extern uint FT_VendorCmdSetEx(IntPtr ftHandle, ushort wValue, byte[] buf, ushort len);
+    private static extern uint FT_WriteEE(IntPtr ftHandle, uint dwWordOffset, ushort wValue);
 
-    private const ushort XLINK_VCMD_GET_INFO_WVAL = 0x5A1F;
-    private const ushort XLINK_VCMD_JUMP_BL_WVAL = 0x5AA5;
+    private const uint XLINK_EE_INFO_BASE_WORD = 0x5A00;
+    private const int XLINK_EE_INFO_WORD_COUNT = 8;
+    private const uint XLINK_EE_JUMP_BL_WORD = 0x5AA5;
+    private const ushort XLINK_EE_JUMP_BL_VAL = 0xB007;
 
     public static List<FtdiDeviceItem> ListDevices()
     {
@@ -145,7 +147,7 @@ public static class D2xxNative
     public static AppDeviceInfo? QueryAppInfo(string serialNumber, out string error)
     {
         error = string.Empty;
-        // 优先使用 D2XX EP0 FT_VendorCmdGetEx (bRequest=0x22, wValue=0x5A1F)，无需切入 MPSSE 模式
+        // 优先使用 D2XX 官方公开 API FT_ReadEE (bRequest=0x90, 超越界地址 0x5A00..0x5A07)，无需切入 MPSSE 模式
         try
         {
             uint st = FT_OpenEx(serialNumber, FT_OPEN_BY_SERIAL_NUMBER, out IntPtr vHandle);
@@ -153,16 +155,22 @@ public static class D2xxNative
             {
                 try
                 {
-                    var vResp = new byte[16];
-                    if (FT_VendorCmdGetEx(vHandle, XLINK_VCMD_GET_INFO_WVAL, vResp, (ushort)vResp.Length) == FT_OK &&
-                        vResp[0] == 0xAC && vResp[1] == 0xF0 && vResp[15] == 0x55)
+                    var vResp = new byte[XLINK_EE_INFO_WORD_COUNT * 2];
+                    bool ok = true;
+                    for (uint i = 0; i < XLINK_EE_INFO_WORD_COUNT; i++)
+                    {
+                        if (FT_ReadEE(vHandle, XLINK_EE_INFO_BASE_WORD + i, out ushort word) != FT_OK)
+                        {
+                            ok = false;
+                            break;
+                        }
+                        vResp[i * 2] = (byte)(word & 0xFF);
+                        vResp[i * 2 + 1] = (byte)(word >> 8);
+                    }
+                    if (ok && vResp[0] == 0xAC && vResp[1] == 0xF0 && vResp[15] == 0x55)
                     {
                         return ParseAppDeviceInfo(vResp);
                     }
-                }
-                catch (EntryPointNotFoundException)
-                {
-                    // 旧版 ftd2xx.dll 无 FT_VendorCmdGetEx，回退到 MPSSE 0xF0 兼容路径
                 }
                 finally
                 {
@@ -226,7 +234,8 @@ public static class D2xxNative
     public static bool TriggerBootloader(string serialNumber, out string error)
     {
         error = string.Empty;
-        // 优先使用 D2XX EP0 FT_VendorCmdSetEx (bRequest=0x23, wValue=0x5AA5, data=5A A5 B0 07)
+        // 优先使用 D2XX 官方公开 API FT_WriteEE (bRequest=0x91, wIndex=0x5AA5, wValue=0xB007)
+        // 先探针读取 0x5A00 确认固件支持 EEPROM 扩展通道 (0xF0AC)，旧固件自动回退到 MPSSE 0xF0
         try
         {
             uint st = FT_OpenEx(serialNumber, FT_OPEN_BY_SERIAL_NUMBER, out IntPtr vHandle);
@@ -234,15 +243,12 @@ public static class D2xxNative
             {
                 try
                 {
-                    byte[] magic = [0x5A, 0xA5, 0xB0, 0x07];
-                    if (FT_VendorCmdSetEx(vHandle, XLINK_VCMD_JUMP_BL_WVAL, magic, (ushort)magic.Length) == FT_OK)
+                    if (FT_ReadEE(vHandle, XLINK_EE_INFO_BASE_WORD, out ushort hdr) == FT_OK &&
+                        hdr == 0xF0AC &&
+                        FT_WriteEE(vHandle, XLINK_EE_JUMP_BL_WORD, XLINK_EE_JUMP_BL_VAL) == FT_OK)
                     {
                         return true;
                     }
-                }
-                catch (EntryPointNotFoundException)
-                {
-                    // 旧版 ftd2xx.dll 回退到 MPSSE 0xF0
                 }
                 finally
                 {

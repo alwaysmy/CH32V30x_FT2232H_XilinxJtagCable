@@ -149,19 +149,32 @@ static inline void jtag_write_bulk4_fast(const uint8_t *src)
 
 /* 历史 MPSSE 带内 0xF0 管理指令开关：
  * 默认关闭 (0)——严格按 FTDI AN_108 §3.1，未知高位指令应立即回 0xFA <op> 而不吞后续字节，
- * 且带内通道依赖先切入 MPSSE 模式；现已迁移至 D2XX EP0 VendorCmd (0x21/0x22/0x23)。 */
+ * 且带内通道依赖先切入 MPSSE 模式；现已迁移至 D2XX 官方公开 API FT_ReadEE/FT_WriteEE 超越界地址通道。 */
 #ifndef FTDI_ENABLE_MPSSE_CUSTOM_F0
 #define FTDI_ENABLE_MPSSE_CUSTOM_F0   0
 #endif
 
-/* D2XX 官方未文档化 VendorCmd EP0 通道开关 (ftd2xx.dll: FT_VendorCmdGet/Set[Ex])：
- * 默认开启 (1)——经本机 ftd2xx.dll v3.2.21.1 + ftdibus.sys v2.12.36.20 核实：
- *   FT_VendorCmdGet   (IOCTL 0x2201ec) -> bRequest=0x20 (IN,  wValue=8b,  len<=128)
- *   FT_VendorCmdSet   (IOCTL 0x2201e8) -> bRequest=0x21 (OUT, wValue=8b,  len<=128)
- *   FT_VendorCmdGetEx (IOCTL 0x2201f4) -> bRequest=0x22 (IN,  wValue=16b, len<=128)
- *   FT_VendorCmdSetEx (IOCTL 0x2201f0) -> bRequest=0x23 (OUT, wValue=16b, len<=128) */
+/* D2XX 官方公开 API FT_ReadEE (0x90) / FT_WriteEE (0x91) EEPROM 超越界扩展通道开关：
+ * 默认开启 (1)——经 A7_CH32V305 实机 + ftd2xx.dll v3.2.21.1 / ftdibus.sys v2.12.36.20 实测验证：
+ *   - 真实 FT2232H/FT232H EEPROM 仅占 0x0000..0x007F (128 words)，ftdibus.sys 将 16-bit wIndex 原样透传；
+ *   - 公开标准 API、全芯片型号/全平台通用、纯 EP0 控制传输，不切换/不打断 MPSSE/JTAG/UART 数据通路。 */
+#ifndef FTDI_ENABLE_EEPROM_EXT_CMD
+#define FTDI_ENABLE_EEPROM_EXT_CMD    1
+#endif
+
+#define XLINK_EE_INFO_BASE_WORD       0x5A00U /* FT_ReadEE(0x5A00..0x5A07) -> 8 words = 16B 版本帧 */
+#define XLINK_EE_INFO_WORD_COUNT      8U
+#define XLINK_EE_JUMP_BL_WORD         0x5AA5U /* FT_WriteEE(0x5AA5, 0xB007) -> 进 Bootloader */
+#define XLINK_EE_JUMP_BL_VAL          0xB007U
+#define XLINK_EE_SYS_RESET_WORD       0x5AA4U /* FT_WriteEE(0x5AA4, 0x5253) -> 软复位 */
+#define XLINK_EE_SYS_RESET_VAL        0x5253U
+
+/* D2XX 未文档化 VendorCmd EP0 通道开关 (ftd2xx.dll: FT_VendorCmdGet/Set[Ex])：
+ * 默认关闭 (0)——经实机测试 + ftdibus.sys v2.12.36.20 入口反汇编 (0x14000bce2..0x14000bd45) 证实：
+ *   驱动在 IOCTL 入口硬编码校验 bcdDevice & 0xFF00 白名单 (0x1000/0x1400..0x1600/0x1800/0x1900/0x2100/0x2700)，
+ *   对 FT2232H (0x0700) 与 FT232H (0x0900) 直接在内核返回 STATUS_UNSUCCESSFUL (FT_IO_ERROR=4)，不发 USB 包。 */
 #ifndef FTDI_ENABLE_VENDOR_CMD_20_23
-#define FTDI_ENABLE_VENDOR_CMD_20_23  1
+#define FTDI_ENABLE_VENDOR_CMD_20_23  0
 #endif
 
 #define SIO_VENDOR_CMD_GET_REQUEST    0x20 /* FT_VendorCmdGet   (IN)  */

@@ -895,11 +895,16 @@ void ftdi_fill_version_info(uint8_t resp[16])
 }
 
 static 	uint16_t eeprom_buf,data_buf;
+#if (defined(FTDI_ENABLE_VENDOR_CMD_20_23) && (FTDI_ENABLE_VENDOR_CMD_20_23 == 1)) || \
+    (defined(FTDI_ENABLE_EEPROM_EXT_CMD) && (FTDI_ENABLE_EEPROM_EXT_CMD == 1))
 static 	uint8_t  vcmd_resp_buf[16];
+#endif
 int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8_t **data, uint32_t *len)
 {
+#if defined(FTDI_ENABLE_VENDOR_CMD_20_23) && (FTDI_ENABLE_VENDOR_CMD_20_23 == 1)
 	const uint8_t *out_data = (data != NULL) ? *data : NULL;
 	uint32_t out_len = (len != NULL) ? *len : 0U;
+#endif
 
 	int port = setup->wIndex&0xff;
 	if(port < 1 || port > 2)
@@ -983,13 +988,32 @@ int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8
 	case SIO_READ_EEPROM_REQUEST:
 		if(setup->wIndex<EEPROM_WORD_LEN){ //直接按照最大值（128）来做也可以兼容的，因为这里索引是主机传输的
 			eeprom_buf = ftdi_eeprom_info[setup->wIndex];
+#if defined(FTDI_ENABLE_EEPROM_EXT_CMD) && (FTDI_ENABLE_EEPROM_EXT_CMD == 1)
+		}else if(setup->wIndex >= XLINK_EE_INFO_BASE_WORD &&
+		         setup->wIndex < (XLINK_EE_INFO_BASE_WORD + XLINK_EE_INFO_WORD_COUNT)){
+			uint32_t off = (uint32_t)(setup->wIndex - XLINK_EE_INFO_BASE_WORD) * 2U;
+			ftdi_fill_version_info(vcmd_resp_buf);
+			eeprom_buf = (uint16_t)vcmd_resp_buf[off] |
+			             ((uint16_t)vcmd_resp_buf[off + 1U] << 8);
+#endif
 		}else{
 			eeprom_buf = 0;
 		}
 		*data = (uint8_t*)&eeprom_buf;
 		*len = 2;
 		break;
-	case SIO_WRITE_EEPROM_REQUEST: //不实现
+	case SIO_WRITE_EEPROM_REQUEST:
+#if defined(FTDI_ENABLE_EEPROM_EXT_CMD) && (FTDI_ENABLE_EEPROM_EXT_CMD == 1)
+		if (setup->wIndex == XLINK_EE_JUMP_BL_WORD &&
+			setup->wValue == XLINK_EE_JUMP_BL_VAL) {
+			ftdi_request_bootloader_jump();
+		} else if (setup->wIndex == XLINK_EE_SYS_RESET_WORD &&
+			setup->wValue == XLINK_EE_SYS_RESET_VAL) {
+			pending_reset_deadline = time_ms + 25;
+			pending_reset_mode = 1;
+		}
+#endif
+		break;
 	case SIO_ERASE_EEPROM_REQUEST:
 		break;
 #if defined(FTDI_ENABLE_LEGACY_EP0_93_95) && (FTDI_ENABLE_LEGACY_EP0_93_95 == 1)
