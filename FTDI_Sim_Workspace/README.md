@@ -1,7 +1,7 @@
 # CH32V30x FT2232H / FT232H USB-JTAG、UART & CMSIS-DAP v2 仿真器 (`XLink` / `FTDI_Sim_Workspace`)
 
 基于 CH32V305 / CH32V307 内部 USBHS PHY 与 CherryUSB 实现的高速三合一调试仿真固件（FT2232H + CMSIS-DAP v2.1 复合设备）：
-- **Channel A (`MI_00`)**：Xilinx / Digilent 兼容 JTAG MPSSE，硬件 SPI1+DMA 加速最高 **36 MHz TCK**（4.05 MB Zynq-7020 `.bit` 烧录实测 **1.101 s / ~29.40 Mbps**）。
+- **Channel A (`MI_00`)**：Xilinx / Digilent 兼容 JTAG MPSSE，硬件 SPI1+DMA 加速最高 **36 MHz TCK**（4.05 MB Zynq-7020 `.bit` 烧录实测最快 **0.99 s / 32.59 Mbps**）。
 - **Channel B (`MI_01`)**：USART2 双向 DMA 串口，实测 **6 Mbps 连续 10 分钟（357.29 MB）0 误码**。
 - **Channel C (`MI_02`)**：Windows 10/11 免驱 **WinUSB (MS OS 2.0) 原生 CMSIS-DAP v2.1**，采用 **SPI2 双线硬件加速 + 8 深度 USB HS 流水线 + 无 `fence.i` 软件流水线**，标称 `144 MHz / 36 MHz SWCLK` 异步 Overlapped WinUSB 实测 **读 `1.88 MB/s` / 写 `2.03 MB/s`**（`OC_TEST_MHZ=168 / 42 MHz` 下达 **读 `2.24 MB/s` / 写 `2.16 MB/s`**），支持与 30 MHz JTAG 和 1 Mbps UART **三路并发零误码运行**；亦可选 `HID` (CMSIS-DAP v1) 或关闭。
 
@@ -51,7 +51,7 @@ cmake --build App/build -j 8
 ### 独立固件升级、引脚配置与硬件参考上位机 (`tools/XLinkStudio/`)
 
 基于 **C# WPF (`net9.0-windows`, PerMonitorV2 High-DPI)** 编写，**内置原生 C# WinUSB IAP 源码**（直接操作 `winusb.dll` + `ftd2xx.dll`，**彻底告别 `WCHIAPToolCLI.exe` 与 CH375 驱动**）：
-- **Tab 1 — 固件升级与诊断**：支持 D2XX 带内 `0xF0` 版本查询与 Bootloader 软触发、Bootloader V2.1.0 (`VID=0x4348, PID=0x55E1`, MS OS 1.0 WCID 自动绑定系统 `WINUSB`) 免驱擦写/全片校验/自动重启闭环。
+- **Tab 1 — 固件升级与诊断**：支持官方 D2XX `FT_ReadEE`/`FT_WriteEE` 扩展地址免驱版本查询与 Bootloader 软触发、Bootloader V2.1.1 (`VID=0x4348, PID=0x55E1`, MS OS 1.0 WCID 自动绑定系统 `WINUSB`) 免驱擦写/全片校验/自动重启闭环。
 - **Tab 2 — 引脚与编译配置生成器**：可视化配置 LED、Bootloader 按键、FT2232H Channel A 全部 **12 路扩展 MPSSE GPIO (`ADBUS4~7` + `ACBUS0~7`)** 及 `build_options.cmake` 选项，自动检测与 JTAG/UART/USB/SWD 的引脚冲突并一键生成 `App/User/board_cfg.h` 与 `App/build_options.cmake`。
 - **Tab 3 — 硬件设计参考（原理图与接线指南）**：完整硬件设计参考（CH32V307/305 最小系统与 USBHS、PMODMaster/A7 引脚对照、SPI2 双线 SWD `330~470 Ω` 串阻原理、4 端点 MCU 裁剪边界）已内置在 GUI 中，**请直接打开 `XLinkStudio.exe` 查看**。
 
@@ -98,18 +98,29 @@ cmake -S App -B App/build -DFTDI_DEV=FT2232H -DFTDI_EXTRA_INTF=NONE -DFTDI_FORCE
 cmake --build App/build -j 8
 ```
 
-## 实测性能与跨芯片兼容性总览
+## 实测速度对比
 
-全部数据均来自实机硬件与自动化脚本复现（完整原始日志见 `docs/TEST_REPORT.md`）：
+详细测试条件、目标芯片与一键复现脚本见 [`docs/TEST_REPORT.md`](./docs/TEST_REPORT.md) 与 [`GD32F350_FT2232H_DAP/README.md`](./GD32F350_FT2232H_DAP/README.md)：
 
-| 通道 / 测试场景 | 目标平台 | 实测指标 | 结论 |
+### 1. JTAG / FPGA 与串口速度对比
+
+| 测试项 | 原版 FTDI (FT232H) | CH32V30x (USB-HS) | GD32F350G8 (USB-FS) |
 |---|---|---|---|
-| **JTAG (`MI_00`, Vivado 30 MHz → SPI1 36 MHz)** | Zynq-7020 (`XC7Z020`) / Artix-7 (`XC7A35T`) | 4.05 MB `.bit` 烧录 **1.101 s (~29.40 Mbps, 12.9× vs Bit-Bang)**；ILA/VIO/QSPI Flash Boot 全通 | PASS |
-| **JTAG (`MI_00`, OpenOCD 0.12.0 `ftdi` 驱动)** | Zynq-7020 (`XC7Z020`) | 5 MHz / **30 MHz** 扫链与 IR/DR IDCODE 校验全通（`MI_00` 用 `WinUSB`，与 `MI_02` 共存） | PASS |
-| **UART (`MI_01`, USART2 双向 DMA)** | `PA2 <-> PA3` 自环 | **6 Mbps 连续 10 分钟（357.29 MB）0 误码**；支持与 30 MHz JTAG + 36 MHz SWD 三路并发 | PASS |
-| **CMSIS-DAP v2.1 (`MI_02`, SPI2 双线)** | Cortex-M4 (`GD32F350`) | 标称 `144 MHz / 36 MHz` 异步 WinUSB **读 1.88 MB/s / 写 2.03 MB/s**；`168 MHz / 42 MHz` 达 **2.24 MB/s** | PASS |
-| **跨芯片 SWD 高频上限实测** | **RP2040 / GD32F350 / STM32G031** | 330 Ω 串阻 + 短杜邦线稳定上限：**RP2040 `48 MHz`** > **GD32F350 `42 MHz`** > **STM32G031 `36 MHz`** | PASS |
-| **RISC-V + FPGA 异构芯片 SWD** | **AG32VF303**（10 MHz HSI / 200 MHz PLL） | 内建写后 `idle >= 2` 开箱直连（商业 `Air32 MINI DAPLink` 默认失败）；200 MHz PLL 下稳跑 **`9.0 MHz`**（64 KiB SRAM 写 **447.6 KiB/s, +9.6×**，Flash 擦写全通） | PASS |
+| **Vivado `.bit` 烧录速度** | `26.12 Mbps` (`1.24 s` / 4.05 MB) | **`32.59 Mbps`** (`0.99 s` / 4.05 MB) | `7.19 Mbps` (`2.32 s` / 2.08 MB) |
+| **MPSSE 纯发 (`0x19`)** | `3,242.9 KiB/s` | **`4,101.0 KiB/s`** (+26%) | `930.5 KiB/s` |
+| **MPSSE 全双工 (`0x39`)** | `1,463.6 KiB/s` | **`1,580.9 KiB/s`** | `450.0 KiB/s` |
+| **Vivado `xsdb` 内存读取** | **`397.4 KiB/s`** | `264.8 KiB/s` | `63.5 KiB/s` |
+| **高速串口 (Channel B)** | 理论 `12 Mbps` | **实测 `6 Mbps` 0 误码** | 无物理 UART（4 端点限制） |
+
+### 2. CMSIS-DAP v2 (SWD) 速度与频率上限对比
+
+| 测试项 | CH32V30x (USB-HS, SPI2 双线) | GD32F350G8 (USB-FS, GPIO) |
+|---|---|---|
+| **WinUSB 原始吞吐（读 / 写）** | **`1.88 / 2.03 MB/s`**（超频达 **`2.24 / 2.16 MB/s`**） | — |
+| **OpenOCD 读速** | **`1,545.0 KiB/s`** | `217.6 KiB/s` |
+| **pyOCD 写 / 读速** | **`905.3 / 623.2 KiB/s`** | `180.1 / 183.8 KiB/s` |
+| **稳定 SWCLK 上限** | **RP2040 `48 MHz`** / **GD32 `42 MHz`** / **STM32 `36 MHz`** / **AG32 `9.0 MHz`** | **STM32 `36 MHz`** |
+| **多通道并发** | **JTAG + UART + SWD** 三路并发 0 误码 | **JTAG + SWD** 二路并发 0 误码 |
 
 ## Windows 驱动切换与注意事项（Vivado / XLinkStudio vs OpenOCD `ftdi`）
 
