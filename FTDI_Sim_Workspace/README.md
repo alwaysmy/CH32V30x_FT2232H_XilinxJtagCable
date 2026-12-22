@@ -129,5 +129,7 @@ cmake --build App/build -j 8
 - 架构与协议设计：`docs/DESIGN.md`
 - 测试用例计划：`docs/TEST_PLAN.md`
 - 硬件实测与性能基准报告：`docs/TEST_REPORT.md`
+- USB 1.1 Full-Speed MPSSE 吞吐分析：`docs/USB_FS_MPSSE_THROUGHPUT_ANALYSIS.md`
 - 版本变更记录：`CHANGELOG.md`
+- **GD32F350G8 低成本二合一衍生版 (`GD32F350_FT2232H_DAP/`)**：`GD32F350_FT2232H_DAP/README.md`、`GD32F350_FT2232H_DAP/docs/DESIGN.md`、`GD32F350_FT2232H_DAP/CHANGELOG.md`
 - 自动化测试与基准工程：`tests/`、`scripts/stm32/test_stm32g031_swd.py`、`scripts/ag32/test_ag32vf303_swd.py`、`bench/ag32vf303_pll_test/`

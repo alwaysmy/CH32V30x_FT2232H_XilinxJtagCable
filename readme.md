@@ -20,6 +20,9 @@
   - 内置 12.8 s IWDG 看门狗（装甲 A）与 `BKP_DR1/DR2` 一次性试启动 + 3 次崩溃自动回退（装甲 B），刷写中断或坏固件永不变砖；基于 CH32 96-bit 硬件 UID 自动派生唯一 USB/EEPROM 序列号，多台同插零冲突。
 - **C# 高分屏上位机 `XLinkStudio` (`FTDI_Sim_Workspace/tools/XLinkStudio/`)**：
   - `.NET 9` WPF + `PerMonitorV2` High-DPI，内置原生 C# WinUSB IAP 源码，集成 **Tab 1 固件升级与诊断**（D2XX 软触发 + 无头 CLI）、**Tab 2 引脚与编译配置生成器**（自动冲突检测生成 `board_cfg.h`/`build_options.cmake`）以及 **Tab 3 硬件设计参考（原理图与接线指南）**。
+- **GD32F350G8 低成本 QFN28 二合一衍生工程 (`FTDI_Sim_Workspace/GD32F350_FT2232H_DAP/`)**：
+  - 基于 **GD32F350G8**（Cortex-M4 @ 默认 **120 MHz**，64 KB Flash / 8 KB SRAM，USBFS 12 Mbps，仅 4 物理端点 `EP0–EP3` + 1,280 B 单口共享 FIFO SRAM），在官方 `ftdibus.sys` + 免驱 WinUSB 下实现 **FT2232H JTAG (`MI_00`) + CMSIS-DAP v2 (`MI_02`) 真并发二合一**（实测占用 Flash `25.3 KB` / SRAM `5.07 KB`）。
+  - 实板验证：Vivado 2023.1.1 @ **30 MHz** 烧录 2.08 MB Zynq XC7Z010 `.bit` **`2.32 s` (`877.5 KiB/s`)** + `boot_hw_device` PASS；2 MB `0x19` 纯发 **`930.5 KiB/s`**；STM32G031 SWD **1–36 MHz 全通**（OpenOCD 写 `215.7 KiB/s` / 读 **`217.6 KiB/s`**）；JTAG + SWD 真并发零误码。
 
 ## 实测性能与跨芯片验证摘要
 
@@ -27,10 +30,11 @@
 
 | 测试维度 | 实测对象 | 核心实测结果 |
 |---|---|---|
-| **Xilinx FPGA JTAG** | Zynq-7020 / Artix-7 (`XC7A35T`) | 36 MHz SPI1 DMA，4.05 MB `.bit` **1.101 s (~29.40 Mbps)**；ILA / VIO / QSPI Flash Boot / OpenOCD 30 MHz 全通 |
-| **高速串口并发** | USART2 (`PA2 <-> PA3`) | **6 Mbps 10 分钟（357.29 MB）0 误码**；30 MHz JTAG + 1 Mbps UART + 36 MHz SWD 三路并发 0 误码 |
-| **ARM SWD 极限** | **RP2040 / GD32F350 / STM32G031** | 稳定 SWCLK 上限：**RP2040 `48 MHz`** > **GD32F350 `42 MHz`** > **STM32G031 `36 MHz`**；吞吐突破 **2.03 MB/s** (`144 MHz`) |
-| **RISC-V + FPGA SWD** | **AG32VF303** (对比商业 DAPLink) | 固件内建写后 `idle >= 2` 开箱直连（商业 `Air32 MINI DAPLink` 默认失败）；200 MHz PLL 下稳跑 **`9.0 MHz`**（SRAM 写 **447.6 KiB/s, +9.6×**，Flash 擦写全通） |
+| **Xilinx FPGA JTAG (CH32V30x)** | Zynq-7020 / Artix-7 (`XC7A35T`) | 36 MHz SPI1 DMA，4.05 MB `.bit` **1.101 s (~29.40 Mbps)**；ILA / VIO / QSPI Flash Boot / OpenOCD 30 MHz 全通 |
+| **高速串口并发 (CH32V30x)** | USART2 (`PA2 <-> PA3`) | **6 Mbps 10 分钟（357.29 MB）0 误码**；30 MHz JTAG + 1 Mbps UART + 36 MHz SWD 三路并发 0 误码 |
+| **ARM SWD 极限 (CH32V30x)** | **RP2040 / GD32F350 / STM32G031** | 稳定 SWCLK 上限：**RP2040 `48 MHz`** > **GD32F350 `42 MHz`** > **STM32G031 `36 MHz`**；吞吐突破 **2.03 MB/s** (`144 MHz`) |
+| **RISC-V + FPGA SWD (CH32V30x)** | **AG32VF303** (对比商业 DAPLink) | 固件内建写后 `idle >= 2` 开箱直连（商业 `Air32 MINI DAPLink` 默认失败）；200 MHz PLL 下稳跑 **`9.0 MHz`**（SRAM 写 **447.6 KiB/s, +9.6×**，Flash 擦写全通） |
+| **GD32F350G8 二合一衍生版** | **Zynq `XC7Z010` + `STM32G031`** | 120 MHz / 30 MHz SPI0，Vivado 2.08 MB `.bit` **`877.5 KiB/s`** + `boot_hw_device` PASS；SWD OpenOCD 读 **`217.6 KiB/s`**；JTAG+SWD 并发 0 误码 |
 
 ## Windows 驱动使用与切换说明
 
@@ -44,29 +48,36 @@
 实测平台：
 - `PMODMaster_CH32V30x_20260405` (`CH32V307RCT6`) + `HelloFPGA-7020` (`xc7z020clg484-2`)
 - 板载 CH32V305 平台：[alwaysmy/Artix-7_GTP_USB3_WCH_MCU](https://github.com/alwaysmy/Artix-7_GTP_USB3_WCH_MCU)
+- 低成本 QFN28 平台：`GD32F350G8`（[`GD32F350_FT2232H_DAP`](./FTDI_Sim_Workspace/GD32F350_FT2232H_DAP/README.md)）+ Zynq `XC7Z010` / `STM32G031`
 
 ![Hardware Reference](./readme_att/image-20251008003302689.png)
 
 ## 快速开始
 
 ```powershell
-# 1. 构建 App 固件（默认 FT2232H, USB HS, 144 MHz, SPI1+DMA, UID 序列号）
+# 1. 构建 CH32V30x App 固件（默认 FT2232H, USB HS, 144 MHz, SPI1+DMA, UID 序列号）
 cd FTDI_Sim_Workspace
 cmake -S App -B App/build -G Ninja
 cmake --build App/build -j 8
 
-# 2. 构建并启动 C# 上位机 XLinkStudio（内置「硬件设计参考」Tab）
+# 2. 构建 GD32F350G8 二合一固件（默认 120 MHz, FT2232H JTAG + WinUSB CMSIS-DAP v2）
+cmake -S GD32F350_FT2232H_DAP -B GD32F350_FT2232H_DAP/build-release -G Ninja
+cmake --build GD32F350_FT2232H_DAP/build-release -j 8
+
+# 3. 构建并启动 C# 上位机 XLinkStudio（内置「硬件设计参考」Tab）
 dotnet build tools/XLinkStudio/XLinkStudio.csproj -c Release
 .\tools\XLinkStudio\bin\Release\net9.0-windows\XLinkStudio.exe
 ```
 
 ## 文档导航
 
-- 构建与全部编译选项说明：[`FTDI_Sim_Workspace/README.md`](./FTDI_Sim_Workspace/README.md)
-- 架构与协议设计文档：[`FTDI_Sim_Workspace/docs/DESIGN.md`](./FTDI_Sim_Workspace/docs/DESIGN.md)
+- CH32V30x 构建与全部编译选项说明：[`FTDI_Sim_Workspace/README.md`](./FTDI_Sim_Workspace/README.md)
+- CH32V30x 架构与协议设计文档：[`FTDI_Sim_Workspace/docs/DESIGN.md`](./FTDI_Sim_Workspace/docs/DESIGN.md)
 - 测试计划与验收矩阵：[`FTDI_Sim_Workspace/docs/TEST_PLAN.md`](./FTDI_Sim_Workspace/docs/TEST_PLAN.md)
 - 硬件实测与性能基准报告：[`FTDI_Sim_Workspace/docs/TEST_REPORT.md`](./FTDI_Sim_Workspace/docs/TEST_REPORT.md)
-- 版本更新日志：[`FTDI_Sim_Workspace/CHANGELOG.md`](./FTDI_Sim_Workspace/CHANGELOG.md)
+- USB 1.1 Full-Speed MPSSE 理论吞吐与实测分析：[`FTDI_Sim_Workspace/docs/USB_FS_MPSSE_THROUGHPUT_ANALYSIS.md`](./FTDI_Sim_Workspace/docs/USB_FS_MPSSE_THROUGHPUT_ANALYSIS.md)
+- CH32V30x 版本更新日志：[`FTDI_Sim_Workspace/CHANGELOG.md`](./FTDI_Sim_Workspace/CHANGELOG.md)
+- **GD32F350G8 二合一衍生版**：[`README.md`](./FTDI_Sim_Workspace/GD32F350_FT2232H_DAP/README.md) · [`开发与架构文档 (DESIGN.md)`](./FTDI_Sim_Workspace/GD32F350_FT2232H_DAP/docs/DESIGN.md) · [`变更日志 (CHANGELOG.md)`](./FTDI_Sim_Workspace/GD32F350_FT2232H_DAP/CHANGELOG.md)
 
 ## 许可证 (License)
 
