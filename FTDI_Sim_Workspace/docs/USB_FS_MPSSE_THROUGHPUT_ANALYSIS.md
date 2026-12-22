@@ -73,9 +73,10 @@ USB 1.1 FS 为**半双工**总线，全双工 MPSSE 需要在同一条 12 Mbps �
 
 | 平台 / 场景 | 实测吞吐 | 折合 USB 包速率 | 相对 19 pkt/ms 规范上限 | 相对 xHCI 16–18 pkt/ms | 关键瓶颈 |
 | :--- | :--- | :---: | :---: | :---: | :--- |
-| **GD32F350 纯发 (`0x19`)** | **844.5 KB/s** (824.7 KiB/s) | 13.20 pkt/ms | **69.45%** | 73.3%–82.5% | DWC2 PIO 拷贝 + 单包乒乓调度仍有 ~200 KB/s 余量 |
+| **GD32F350 纯发 (`0x19`, 120 MHz / 30 MHz, `c4abb22`)** | **952.8 KB/s** (930.5 KiB/s) | 14.89 pkt/ms | **78.36%** | 82.7%–93.1% | 推迟空 2B EP1 IN 碰撞后超越 CH32 强制 FS；实际 2 MB FPGA `.bit` 下载达 **877.5 KiB/s** |
+| **GD32F350 纯发 (`0x19`, 早期 96 MHz 基线)** | 844.5 KB/s (824.7 KiB/s) | 13.20 pkt/ms | 69.45% | 73.3%–82.5% | 优化前基线（仅作对照保留） |
 | **GD32F350 全双工 (`0x39` 真 Zynq BYPASS)** | **522.3 KB/s** (510.1 KiB/s) | 16.59 pkt/ms | **87.30%** | **92.1%–103.7%** | **基本打满 xHCI 全双工实用调度带宽**（硬件 SPI0 30 MHz 几乎零等待） |
-| **CH32V307 强制 FS 纯发 (`0x19`)** | **934.9 KB/s** (913.0 KiB/s) | 14.61 pkt/ms | **76.88%** | 81.2%–91.3% | USBHS 强制 FS + SPI1 DMA 流水效率略高于 GD32 DWC2 PIO |
+| **CH32V307 强制 FS 纯发 (`0x19`)** | **934.9 KB/s** (913.0 KiB/s) | 14.61 pkt/ms | **76.88%** | 81.2%–91.3% | USBHS 强制 FS + SPI1 DMA 流水效率 |
 | **CH32V307 强制 FS 全双工 (`0x84+0x39` 环回)** | **267.1 KB/s** (260.8 KiB/s) | 8.48 pkt/ms | **44.64%** | 47.1%–53.0% | `0x84` 环回标志触发 `!(m_ctrl & CTRL_LOOPBACK)`，**禁用硬件 SPI1+DMA 退回 Bit-Bang** |
 
 ---
@@ -83,5 +84,5 @@ USB 1.1 FS 为**半双工**总线，全双工 MPSSE 需要在同一条 12 Mbps �
 ## 4. 给 CH32V307 (`App`) 的后续优化与测试建议
 
 1. **修正全双工基准测试方式**：`TEST_REPORT.md` 中强制 FS 全双工测的是内部环回（`0x84 + 0x39`），受 `ftdi_mpsse.c` 中 `!(m_ctrl & CTRL_LOOPBACK)` 约束掉回了软件 Bit-Bang。建议改为真实外部 BYPASS 链路（不启用 `0x84`）复测，或在 `CTRL_LOOPBACK` 分支增加快速环回路径。
-2. **`0x8F`（`MPSSE_CLK_N_BYTE_NO_DATA`）接入硬件 SPI+DMA**：GD32F350 侧实测将 `0x8F` 走硬件 SPI 后，Vivado `xsdb` 10–30 MHz 读写吞吐提升 +33%～+44%，建议同步合入 CH32V307。
+2. **`0x8F`（`MPSSE_CLK_N_BYTE_NO_DATA`）接入硬件 SPI+DMA（已合入 CH32V307 `App`）**：CH32V307 `App/User/usbd_ftdi/ftdi_mpsse.c` 已实现 `0x8F` 走 `spi1_dma_burst(..., sck_only=1)`，GD32F350 侧亦已同步对齐。
 3. **更新 `docs/TEST_REPORT.md` 理论上限口径**：将原 `~950 KB/s 理论上限` 修正为 `1,216 KB/s（USB 1.1 FS 19 pkt/ms 规范上限）/ 1,024–1,152 KB/s（xHCI 实测调度带）`。

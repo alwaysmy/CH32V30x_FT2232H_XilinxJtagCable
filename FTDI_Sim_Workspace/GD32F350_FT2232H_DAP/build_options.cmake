@@ -36,7 +36,7 @@ option(USE_HWSPI "Enable hardware SPI1+DMA JTAG acceleration" ON)
 # 5. 可选 PLL2 超频测试主频 (MHz)：0 (默认 144 MHz 生产主频) | 168 | 192 | 216
 set(OC_TEST_MHZ "0" CACHE STRING "Optional MCU overclock frequency in MHz (0=144MHz default, 168, 192, 216)")
 
-# 5b. GD32F350 可选系统主频 (MHz)：0 (使用 User/board_cfg.h 中的默认 GD32_SYSCLK_MHZ=96) | 96 | 120 | 144 | 168
+# 5b. GD32F350 可选系统主频 (MHz)：0 (使用 User/board_cfg.h 中的默认 GD32_SYSCLK_MHZ=120) | 96 | 120 | 144 | 168
 set(GD32_SYSCLK_MHZ "0" CACHE STRING "Optional GD32F350 SYSCLK in MHz (0=use board_cfg.h default, 96, 120, 144, 168)")
 set_property(CACHE GD32_SYSCLK_MHZ PROPERTY STRINGS 0 96 120 144 168)
 
