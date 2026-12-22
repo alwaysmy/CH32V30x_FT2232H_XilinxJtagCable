@@ -139,10 +139,46 @@ static inline void jtag_write_bulk4_fast(const uint8_t *src)
 #define SIO_READ_EEPROM_REQUEST       0x90 /* 读出请求，已有 */
 #define SIO_WRITE_EEPROM_REQUEST      0x91 /* 写入请求，不实现 */
 #define SIO_ERASE_EEPROM_REQUEST      0x92 /* 擦除请求，不实现 */
-#define SIO_JUMP_BOOTLOADER_REQUEST   0x93 /* 触发进入 bootloader */
+
+/* 历史私有 EP0 请求 0x93/0x94/0x95 开关：
+ * 默认关闭 (0)——本机 ftdibus.sys v2.12.36.20 静态分析证实 bRequest=0x93 (0x14000b936)
+ * 与 0x95 (0x14000bb0c) 已被 FTDI 官方驱动内部占用，且 D2XX 驱动不允许调用方自由指定 bRequest。 */
+#ifndef FTDI_ENABLE_LEGACY_EP0_93_95
+#define FTDI_ENABLE_LEGACY_EP0_93_95  0
+#endif
+
+/* 历史 MPSSE 带内 0xF0 管理指令开关：
+ * 默认关闭 (0)——严格按 FTDI AN_108 §3.1，未知高位指令应立即回 0xFA <op> 而不吞后续字节，
+ * 且带内通道依赖先切入 MPSSE 模式；现已迁移至 D2XX EP0 VendorCmd (0x21/0x22/0x23)。 */
+#ifndef FTDI_ENABLE_MPSSE_CUSTOM_F0
+#define FTDI_ENABLE_MPSSE_CUSTOM_F0   0
+#endif
+
+/* D2XX 官方未文档化 VendorCmd EP0 通道开关 (ftd2xx.dll: FT_VendorCmdGet/Set[Ex])：
+ * 默认开启 (1)——经本机 ftd2xx.dll v3.2.21.1 + ftdibus.sys v2.12.36.20 核实：
+ *   FT_VendorCmdGet   (IOCTL 0x2201ec) -> bRequest=0x20 (IN,  wValue=8b,  len<=128)
+ *   FT_VendorCmdSet   (IOCTL 0x2201e8) -> bRequest=0x21 (OUT, wValue=8b,  len<=128)
+ *   FT_VendorCmdGetEx (IOCTL 0x2201f4) -> bRequest=0x22 (IN,  wValue=16b, len<=128)
+ *   FT_VendorCmdSetEx (IOCTL 0x2201f0) -> bRequest=0x23 (OUT, wValue=16b, len<=128) */
+#ifndef FTDI_ENABLE_VENDOR_CMD_20_23
+#define FTDI_ENABLE_VENDOR_CMD_20_23  1
+#endif
+
+#define SIO_VENDOR_CMD_GET_REQUEST    0x20 /* FT_VendorCmdGet   (IN)  */
+#define SIO_VENDOR_CMD_SET_REQUEST    0x21 /* FT_VendorCmdSet   (OUT) */
+#define SIO_VENDOR_CMD_GETEX_REQUEST  0x22 /* FT_VendorCmdGetEx (IN)  */
+#define SIO_VENDOR_CMD_SETEX_REQUEST  0x23 /* FT_VendorCmdSetEx (OUT) */
+
+/* XLink 免驱 EP0 管理子命令 (经 FT_VendorCmdGetEx 0x22 / FT_VendorCmdSet[Ex] 0x21/0x23 承载) */
+#define XLINK_VCMD_GET_INFO_WVAL      0x5A1FU /* FT_VendorCmdGetEx(h, 0x5A1F, buf, 16) -> 16B 版本帧 */
+#define XLINK_VCMD_JUMP_BL_WVAL       0x5AA5U /* FT_VendorCmdSetEx(h, 0x5AA5, {5A,A5,B0,07}, 4) -> 进 BL */
+#define XLINK_VCMD_SYS_RESET_WVAL     0x5AA4U /* FT_VendorCmdSetEx(h, 0x5AA4, {5A,A5,52,53}, 4) -> 软复位 */
+#define XLINK_VCMD_SET_REQ_BYTE       0xA5U   /* FT_VendorCmdSet(h, 0xA5, {5A,A5,B0,07}, 4) 兼容入口 */
+
+#define SIO_JUMP_BOOTLOADER_REQUEST   0x93 /* [已停用，受 FTDI_ENABLE_LEGACY_EP0_93_95 控制] */
 #define SIO_JUMP_BOOTLOADER_MAGIC     0x5AA5 /* 安全验证值 */
-#define SIO_DIAG_REQUEST              0x95 /* 读取调试计数器 */
-#define SIO_SYSTEM_RESET_REQUEST      0x94 /* 触发系统复位（不进 bootloader） */
+#define SIO_DIAG_REQUEST              0x95 /* [已停用，受 FTDI_ENABLE_LEGACY_EP0_93_95 控制] */
+#define SIO_SYSTEM_RESET_REQUEST      0x94 /* [已停用，受 FTDI_ENABLE_LEGACY_EP0_93_95 控制] */
 /******************************************************************************/
 
 /* FTDI_SIO_RESET */
@@ -186,6 +222,7 @@ static inline void jtag_write_bulk4_fast(const uint8_t *src)
 extern uint16_t ftdi_eeprom_info[];
 void ftdi_eeprom_init(const char *sn6);
 uint32_t ftdi_uid_hash32(void);
+void ftdi_fill_version_info(uint8_t resp[16]);
 void ftdi_request_bootloader_jump(void);
 
 extern void ftdev_init();

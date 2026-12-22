@@ -733,3 +733,15 @@
   - `ftd2xx.dll` 导出了 4 个未文档化（Undocumented）接口：`FT_VendorCmdGet`（IOCTL `0x2201ec` → 固定 `bRequest=0x20`, `bmRequestType=0xC0`）、`FT_VendorCmdSet`（`0x2201e8` → 固定 `bRequest=0x21`, `bmRequestType=0x40`）、`FT_VendorCmdGetEx`（`0x2201f4` → 固定 `bRequest=0x22`, `bmRequestType=0xC0`）、`FT_VendorCmdSetEx`（`0x2201f0` → 固定 `bRequest=0x23`, `bmRequestType=0x40`），单次载荷上限 `128 B`，`wValue` 由调用方控制（8-bit / 16-bit），多通道设备（如 `FT2232H`）由驱动自动填 `wIndex=通道号`。
   - `ftdibus.sys` 不支持调用方任意指定 `bRequest`；且固件此前选用的 `0x93`/`0x95` 在 `ftdibus.sys` 内部已被 FTDI 自身占用（`0x14000b936`、`0x14000bb0c`）。若后续希望经官方 D2XX 驱动走 EP0 跳转 Bootloader，应改用 `bRequest=0x21/0x23` 配合专属 `wValue` + 魔术字载荷。
   - MPSSE 带内 `0xF0` 不与 AN_108 任何官方指令冲突；但严格按 AN_108 §3.1，未知高位指令应立即回 `0xFA <op>`，而当前 `MPSSE_CUSTOM_F0` 会等待接收后续 4 字节后再在不匹配时回 `0xFA 0xF0`（主流工具仅用 `0xAA`/`0xAB` 同步，实战无冲突，属已知边界条件）。
+
+
+#### 21.6.4 `A7_CH32V305`（`XL19E80D`）WCH-Link 只读现场定位、Bootloader V2.1.1 尾页防呆修复与 EP0 `0x21`/`0x22`/`0x23` 迁移（2026-12-22）
+- **WCH-Link 只读现场实锤**（`WCH-Link #1` 连接 `CH32V305GBU6`，ChipID `0x305b0568`，UID `cd-ab-a0-96-a7-bc-14-ff`，无复位 `allhavereset: false`）：
+  - **Flash 页边界断层**：`0x0800A6E0~A6FF` 与新镜像 `App/build_a7/CH32V30x_JtagCable.bin` 完全一致（全 `0x08`），但从 256 B 页边界 `0x0800A700` 起整页残留旧固件 RISC-V 机器码（`f7 0f 0d 47 ...`），新镜像末尾 `168 B`（含整个 `.data` 段 `0x0800A724~A7A8`）完全未写入。
+  - **RAM 因果链 100% 闭环**：开机 `.data` 拷贝将 `0x0800A770~A77F` 的旧指令码（`b7 06 00 f1 fd 16 75 8f b7 06 00 03 55 8f d8 c3`）原样写入 `jtag_in_ep` (`0x2000004C`) 与 `jtag_out_ep` (`0x20000054`)，导致 `usbd_add_endpoint()` 写错槽位、`tx_msg[1].cb (0x200005C4) == 0` 且 `rx_msg[2].cb (0x20000690) == 0`（而运行期赋值的 `tx_msg[3].cb = 0x6A1E`、`rx_msg[4].cb = 0x6DC0` 正常）；UDC `out_ep[2]` 已完整接收 6 B（`2000487C: f0 5a a5 1f 00 87`, `actual=6`），因回调为 `NULL` 被 CherryUSB 静默跳过，`UEP2_RX_CTRL=0x2A (NAK)`、`UEP1_TX_CTRL=0x02 (NAK)`、`PFIC E000E008=0x00200000`（USBHS IRQ 正常使能）。
+- **代码修复与通道治理**：
+  1. **Bootloader V2.1.1（`Bootloader/User/iap.h`、`Bootloader/User/iap.c`）**：新增 `iap_flush_pending_page()`，在 `CMD_IAP_VERIFY` 与 `CMD_IAP_END` 均强制补 `0xFF` 刷出残留 `< 256 B` 尾页（USB 与 UART 路径同步修复），失败时拒绝置 `BKP_UPGRADE_TRIAL` 与跳转。
+  2. **App EP0 管理通道迁移（`App/User/usbd_ftdi/usbd_ftdi.h/.c`、`ftdi_mpsse.c`、`tools/XLinkStudio/Services/D2xxNative.cs`）**：
+     - 新增宏 `FTDI_ENABLE_LEGACY_EP0_93_95=0` 关闭被 `ftdibus.sys` 内部占用的 `0x93`/`0x94`/`0x95`；
+     - 新增宏 `FTDI_ENABLE_MPSSE_CUSTOM_F0=0` 关闭带内 `0xF0`（使 `0xF0` 严格按 AN_108 §3.1 立即回 `0xFA 0xF0`）；
+     - 新增宏 `FTDI_ENABLE_VENDOR_CMD_20_23=1` 启用 D2XX `FT_VendorCmdGetEx (0x22, wValue=0x5A1F)` 版本查询与 `FT_VendorCmdSetEx (0x23, wValue=0x5AA5)` / `FT_VendorCmdSet (0x21, wValue=0x00A5)` 免驱跳 Bootloader，并同步更新 `XLinkStudio`（支持自动回退旧版 `0xF0`）。

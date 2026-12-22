@@ -47,7 +47,7 @@
 #define BL_INFO_MAGIC          0x4654424CU /* "FTBL" */
 #define BL_VER_MAJOR           2U
 #define BL_VER_MINOR           1U
-#define BL_VER_PATCH           0U
+#define BL_VER_PATCH           1U
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;

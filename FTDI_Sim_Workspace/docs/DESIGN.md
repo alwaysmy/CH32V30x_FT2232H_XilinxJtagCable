@@ -217,3 +217,33 @@ CH32V307 默认主频 144 MHz 且 `SetSysClockTo144_HSE()` 将 APB1 (PCLK1) 配�
    - **CH32 USBHS 驱动加固（`usb_dc_usbhs.c`，同步提交至 `CherryUSB_Fork` `fix/ch32-usbhs-transfer-state` @ `48665e7e`）**：在 `USBD_IRQHandler()` 中单次快照 `INT_ST` 与 `RX_LEN`，对 `PID_OUT` 接收字节数按 `xfer_len` 钳位防无符号下溢；`DETECT` 总线复位清除待处理标志后立即 `return` 避免穿透至已清零的端点上下文；`TOG_OK == 0` 重复 OUT 重试不再永久卡死在 `NAK`；修复 `usbd_ep_is_stalled()` 位掩码误判、`usbd_ep_close()` 清 `ep_enable` 及 `usbd_ep_open()` 复位软件 TX toggle。
    - **UART 6 Mbps 抗突发与 DMA 仲裁隔离（`cdc_uart.h/.c` + `ftdi_mpsse.c`）**：将 `UART_RX_DMA_SIZE` 扩至 `8192 B`（6 Mbps 下由 `3.41 ms` 扩至 `13.65 ms` 裕量）、`UART_TX_RING_SIZE` 扩至 `4096 B`；将 `SPI1` RX/TX DMA 优先级降至 `High`/`Medium`，使 `USART2 RX (DMA1_Ch6)` 成为 `DMA1` 唯一 `VeryHigh` 通道；`uart_in_submit()` 与 `jtag_in_submit()` 均加 `USBHS_IRQn` 临界区保护，且仅在 `usbd_ep_start_write() == 0` 成功后翻转乒乓缓冲，杜绝偶发提交失败静默丢包。
    - **CMSIS-DAP 传输层自愈与公平让出（`dap_transport_usb.c` + `dap_phy_ch32v30x.c`）**：`dap_transport_poll()` 入口无条件执行幂等 `dap_try_kick_tx_locked()` / `dap_try_arm_rx_locked()` 并校验所有 `usbd_ep_start_read()` 返回值，单轮执行预算收紧为 `2` 包且每包后穿插 `cdc_uart_poll()`；`swd_spi_rx_u32_fast()` / `swd_spi_tx_u32_fast()` 等关中断热路径全部补齐有界超时计数（`2000` 次），保证 `USBHS_IRQn` 绝不漏恢复。
+
+
+## 10. FTDI 驱动私有 Vendor 请求分析、免驱升级通道演进与 IAP 尾页防呆设计（2026-12-22）
+
+### 10.1 Windows 官方 FTDI 驱动 (`ftd2xx.dll` / `ftdibus.sys`) 二进制分析结论
+针对本机 Windows 官方驱动 `C:\Windows\System32\ftd2xx.dll`（`v3.2.21.1` / CDM `2.12.36.20`）与内核驱动 `C:\Windows\System32\drivers\ftdibus.sys`（`v2.12.36.20`）进行只读导出表与分发逻辑分析，确认：
+1. **D2XX 存在 4 个未文档化（Undocumented）EP0 Vendor 接口**：虽然《D2XX Programmer's Guide》未收录，但 `ftd2xx.h` 声明且 `ftd2xx.dll` 导出了以下 4 个函数，均通过 `FT_IoCtl` 下发给 `ftdibus.sys`（单次载荷上限 `Len <= 0x80`，即 **128 B**），并映射到固定的 USB EP0 `bRequest`：
+
+| `ftd2xx.dll` 导出函数 | IOCTL 码 | `ftdibus.sys` 固定 `bRequest` | `bmRequestType` | `wValue` / `wIndex` 约定 |
+|---|---|---|---|---|
+| `FT_VendorCmdGet(h, Req, Buf, Len)` | `0x2201ec` | `0x20` | `0xC0` (IN) | `wValue = (uint16_t)Req`，多通道设备 `wIndex = 通道号` |
+| `FT_VendorCmdSet(h, Req, Buf, Len)` | `0x2201e8` | `0x21` | `0x40` (OUT) | `wValue = (uint16_t)Req`，`wIndex = 通道号` |
+| `FT_VendorCmdGetEx(h, wVal, Buf, Len)` | `0x2201f4` | `0x22` | `0xC0` (IN) | `wValue = 16-bit wVal`，`wIndex = 通道号` |
+| `FT_VendorCmdSetEx(h, wVal, Buf, Len)` | `0x2201f0` | `0x23` | `0x40` (OUT) | `wValue = 16-bit wVal`，`wIndex = 通道号` |
+
+2. **`ftdibus.sys` 不支持任意 `bRequest`，且 `0x93`/`0x95` 已被驱动内部占用**：遍历 `ftdibus.sys` 全部 26 处 EP0 Vendor 控制传输调用（统一经内部函数 `0x14000caa4`），不存在用户态自由指定 `bRequest` 的透传 IOCTL；并且 `bRequest = 0x93`（`0x14000b936`）与 `0x95`（`0x14000bb0c`）已被 FTDI 驱动自身占用（EEPROM/配置类请求）。
+
+### 10.2 免驱升级与版本查询通道决策（默认切换至 EP0 `0x21`/`0x22`/`0x23`）
+综合驱动分析与协议合规要求，固件在 `App/User/usbd_ftdi/usbd_ftdi.h` 中通过 3 个编译开关明确治理历史通道：
+- **`FTDI_ENABLE_VENDOR_CMD_20_23`（默认 `1`）**：启用官方 D2XX `FT_VendorCmdGetEx`/`FT_VendorCmdSet[Ex]` 通道，完全免换驱动、不依赖设备处于 MPSSE 模式、不污染 JTAG 数据流：
+  - **版本查询**：`FT_VendorCmdGetEx(h, 0x5A1F, buf, 16)` → `bRequest = 0x22`, `wValue = 0x5A1F`, 返回 16 B 版本帧（`AC F0 <app_ver> <bl_ver> <hw_flags> <extra_intf> <uid_be> <is_hs> 55`）。
+  - **跳转 Bootloader**：`FT_VendorCmdSetEx(h, 0x5AA5, {5A, A5, B0, 07}, 4)` → `bRequest = 0x23`（同时兼容 `FT_VendorCmdSet(h, 0xA5, {5A, A5, B0, 07}, 4)` 即 `bRequest = 0x21`）。
+  - **软复位**：`FT_VendorCmdSetEx(h, 0x5AA4, {5A, A5, 52, 53}, 4)` → `bRequest = 0x23`。
+- **`FTDI_ENABLE_LEGACY_EP0_93_95`（默认 `0` 关闭）**：停用历史私有 EP0 请求 `0x93` / `0x94` / `0x95`，原因：`0x93`/`0x95` 与 `ftdibus.sys` 内部 `bRequest` 重号，且 D2XX 驱动无法下发任意 `bRequest`（此前仅 WinUSB/libusb 可触发）。
+- **`FTDI_ENABLE_MPSSE_CUSTOM_F0`（默认 `0` 关闭）**：停用历史 MPSSE 带内 `0xF0` 通道，原因：严格按 FTDI AN_108 §3.1，未知高位指令应立即返回 `0xFA <opcode>` 而不吞后续字节（`MPSSE_CUSTOM_F0` 会等待接收 4 字节），且带内方式要求设备先切入 MPSSE 模式。关闭后 `0xF0` 严格遵循 AN_108 立即回 `0xFA 0xF0`；`XLinkStudio`（`D2xxNative.cs`）优先调用 `FT_VendorCmdGetEx`/`FT_VendorCmdSetEx`，仅在面对老固件或旧版 `ftd2xx.dll` 时自动回退 `0xF0`。
+
+### 10.3 Bootloader V2.1.1 IAP 尾页漏写根因与防呆加固
+- **故障根因**：2026-12-22 在 `A7_CH32V305`（`XL19E80D`）通过 WCH-Link 只读 attach 确认，Flash 恰好在最后一个 256 B 页边界 `0x0800A700` 断层，整页残留旧固件机器码。由于链接脚本将 `.data` 初值段（132 B，`0x0800A724~A7A8`）排布在镜像最末尾，开机 `.data` 拷贝把旧指令码拷入了 `jtag_in_ep` / `jtag_out_ep`，导致 CherryUSB EP1 IN / EP2 OUT 回调指针均为 `NULL`（而运行期赋值的 UART 通道仍正常）。
+- **结构性缺陷**：旧版 `Bootloader/User/iap.c`（承袭 WCH 例程）仅在首次收到 `CMD_IAP_VERIFY` 时才把 `Fast_Program_Buf[0..CodeLen-1]` 中不足 256 B 的尾页补 `0xFF` 刷入 Flash，而 `CMD_IAP_END` 分支直接清零 `CodeLen = 0` 并放行跳转。一旦任何上位机脚本跳过 `CMD_IAP_VERIFY` 直接发 `CMD_IAP_END`，最后 `1~255 B` 会静默丢失。
+- **V2.1.1 防呆修复**：抽取公共 `iap_flush_pending_page()`，在 `CMD_IAP_VERIFY` 首次进入与 `CMD_IAP_END` 入口**双保险强制刷出残留尾页**（USB 与 UART IAP 同步修复）；若尾页刷写越界或失败，`CMD_IAP_END` 返回 `ERR_ERROR`、保持 `BKP_UPGRADE_DIRTY` 并拒绝跳转 App。

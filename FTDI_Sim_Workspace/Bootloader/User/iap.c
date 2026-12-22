@@ -23,6 +23,27 @@ u8 End_Flag = 0;
 u8 EP2_Rx_Buffer[USBD_DATA_SIZE+4];
 #define  isp_cmd_t   ((isp_cmd  *)EP2_Rx_Buffer)
 
+static u8 iap_flush_pending_page(void)
+{
+    u32 i;
+
+    if (CodeLen == 0) {
+        return ERR_SUCCESS;
+    }
+    if ((Program_addr < USER_FLASH_Base) || ((Program_addr + 0x100U) > USER_FLASH_END)) {
+        return ERR_ERROR;
+    }
+    for (i = CodeLen; i < 256U; i++) {
+        Fast_Program_Buf[i] = 0xFFU;
+    }
+    FLASH_Unlock_Fast();
+    FLASH_ErasePage_Fast(Program_addr);
+    CH32_IAP_Program(Program_addr, (u32 *)Fast_Program_Buf);
+    Program_addr += 0x100U;
+    CodeLen = 0;
+    return ERR_SUCCESS;
+}
+
 /*********************************************************************
  * @fn      RecData_Deal
  *
@@ -84,19 +105,9 @@ u8 RecData_Deal(void)
         }
         if (Verify_Star_flag == 0) {
             Verify_Star_flag = 1;
-            if (CodeLen != 0) {
-                if ((Program_addr < USER_FLASH_Base) || ((Program_addr + 0x100U) > USER_FLASH_END)) {
-                    s = ERR_ERROR;
-                    break;
-                }
-                for (i = 0; i < (256 - CodeLen); i++) {
-                    Fast_Program_Buf[CodeLen + i] = 0xff;
-                }
-                FLASH_Unlock_Fast();
-                FLASH_ErasePage_Fast(Program_addr);
-                CH32_IAP_Program(Program_addr, (u32*) Fast_Program_Buf);
-                Program_addr += 0x100;
-                CodeLen = 0;
+            if (iap_flush_pending_page() != ERR_SUCCESS) {
+                s = ERR_ERROR;
+                break;
             }
         }
         if ((Verify_addr < USER_FLASH_Base) || ((Verify_addr + Lenth) > USER_FLASH_END)) {
@@ -114,6 +125,12 @@ u8 RecData_Deal(void)
         break;
 
     case CMD_IAP_END:
+        /* 防呆兜底：若上位机未发 VERIFY 直接发 END，仍强制刷出残留不足 256 B 的尾页（.data 段位于镜像末尾） */
+        if (iap_flush_pending_page() != ERR_SUCCESS) {
+            FLASH_Lock_Fast();
+            s = ERR_ERROR;
+            break;
+        }
         /* 刷写正常结束：置一次性试启动标志，不再擦除旧版 CalAddr */
         Verify_Star_flag = 0;
         Program_addr = USER_FLASH_Base;
@@ -187,17 +204,11 @@ u8 UART_RecData_Deal(void)
 
         if (Verify_Star_flag == 0)
         {
-        Verify_Star_flag = 1;
-          if(CodeLen != 0)
-          {
-            for (i = 0; i < (256 - CodeLen); i++)
-            {
-                Fast_Program_Buf[CodeLen + i] = 0xff;
+            Verify_Star_flag = 1;
+            if (iap_flush_pending_page() != ERR_SUCCESS) {
+                s = ERR_ERROR;
+                break;
             }
-            FLASH_ErasePage_Fast(Program_addr);
-            CH32_IAP_Program(Program_addr, (u32*) Fast_Program_Buf);
-            CodeLen = 0;
-          }
         }
         s = ERR_SUCCESS;
         for (i = 0; i < Lenth; i++) {
@@ -211,10 +222,16 @@ u8 UART_RecData_Deal(void)
         break;
 
     case CMD_IAP_END:
+        if (iap_flush_pending_page() != ERR_SUCCESS) {
+            FLASH_Lock_Fast();
+            s = ERR_ERROR;
+            break;
+        }
         Verify_Star_flag = 0;
         End_Flag = 1;
         Program_addr = USER_FLASH_Base;
         Verify_addr = USER_FLASH_Base;
+        CodeLen = 0;
         s = ERR_End;
         BL_BKP_Write(BKP_DR2, BKP_UPGRADE_TRIAL);
         FLASH->CTLR |= ((uint32_t)0x00008000);

@@ -106,6 +106,15 @@ public static class D2xxNative
     [DllImport("ftd2xx.dll", CallingConvention = CallingConvention.StdCall)]
     private static extern uint FT_GetQueueStatus(IntPtr ftHandle, out uint lpdwAmountInRxQueue);
 
+    [DllImport("ftd2xx.dll", CallingConvention = CallingConvention.StdCall)]
+    private static extern uint FT_VendorCmdGetEx(IntPtr ftHandle, ushort wValue, [Out] byte[] buf, ushort len);
+
+    [DllImport("ftd2xx.dll", CallingConvention = CallingConvention.StdCall)]
+    private static extern uint FT_VendorCmdSetEx(IntPtr ftHandle, ushort wValue, byte[] buf, ushort len);
+
+    private const ushort XLINK_VCMD_GET_INFO_WVAL = 0x5A1F;
+    private const ushort XLINK_VCMD_JUMP_BL_WVAL = 0x5AA5;
+
     public static List<FtdiDeviceItem> ListDevices()
     {
         var result = new List<FtdiDeviceItem>();
@@ -136,6 +145,38 @@ public static class D2xxNative
     public static AppDeviceInfo? QueryAppInfo(string serialNumber, out string error)
     {
         error = string.Empty;
+        // 优先使用 D2XX EP0 FT_VendorCmdGetEx (bRequest=0x22, wValue=0x5A1F)，无需切入 MPSSE 模式
+        try
+        {
+            uint st = FT_OpenEx(serialNumber, FT_OPEN_BY_SERIAL_NUMBER, out IntPtr vHandle);
+            if (st == FT_OK && vHandle != IntPtr.Zero)
+            {
+                try
+                {
+                    var vResp = new byte[16];
+                    if (FT_VendorCmdGetEx(vHandle, XLINK_VCMD_GET_INFO_WVAL, vResp, (ushort)vResp.Length) == FT_OK &&
+                        vResp[0] == 0xAC && vResp[1] == 0xF0 && vResp[15] == 0x55)
+                    {
+                        return ParseAppDeviceInfo(vResp);
+                    }
+                }
+                catch (EntryPointNotFoundException)
+                {
+                    // 旧版 ftd2xx.dll 无 FT_VendorCmdGetEx，回退到 MPSSE 0xF0 兼容路径
+                }
+                finally
+                {
+                    FT_Close(vHandle);
+                }
+            }
+        }
+        catch (DllNotFoundException)
+        {
+            error = "未找到 ftd2xx.dll，请确认已安装 FTDI D2XX 驱动";
+            return null;
+        }
+
+        // 向后兼容旧版固件（开启了 FTDI_ENABLE_MPSSE_CUSTOM_F0=1 的历史版本）
         if (!OpenMpsse(serialNumber, out IntPtr handle, out error))
             return null;
 
@@ -151,7 +192,7 @@ public static class D2xxNative
             byte[] resp = ReadExact(handle, 16, 800);
             if (resp.Length < 16)
             {
-                error = $"设备未返回有效的 FTLink 版本包 (收到 {resp.Length} B，可能不是 FTLink V1.4+ 固件)";
+                error = $"设备未返回有效的 XLink 版本包 (收到 {resp.Length} B)";
                 return null;
             }
 
@@ -161,16 +202,7 @@ public static class D2xxNative
                 return null;
             }
 
-            string appVer = $"V{resp[2]}.{resp[3]}.{resp[4]}";
-            string blVer = (resp[5] == 0 && resp[6] == 0 && resp[7] == 0)
-                ? "Legacy/None"
-                : $"V{resp[5]}.{resp[6]}.{resp[7]}";
-            byte hwFlags = resp[8];
-            byte extraIntf = resp[9];
-            uint uid32 = (uint)(resp[10] | (resp[11] << 8) | (resp[12] << 16) | (resp[13] << 24));
-            bool isHs = resp[14] != 0;
-
-            return new AppDeviceInfo(appVer, blVer, hwFlags, extraIntf, $"0x{uid32:X8}", isHs);
+            return ParseAppDeviceInfo(resp);
         }
         finally
         {
@@ -178,9 +210,53 @@ public static class D2xxNative
         }
     }
 
+    private static AppDeviceInfo ParseAppDeviceInfo(byte[] resp)
+    {
+        string appVer = $"V{resp[2]}.{resp[3]}.{resp[4]}";
+        string blVer = (resp[5] == 0 && resp[6] == 0 && resp[7] == 0)
+            ? "Legacy/None"
+            : $"V{resp[5]}.{resp[6]}.{resp[7]}";
+        byte hwFlags = resp[8];
+        byte extraIntf = resp[9];
+        uint uid32 = (uint)((resp[10] << 24) | (resp[11] << 16) | (resp[12] << 8) | resp[13]);
+        bool isHs = resp[14] != 0;
+        return new AppDeviceInfo(appVer, blVer, hwFlags, extraIntf, $"0x{uid32:X8}", isHs);
+    }
+
     public static bool TriggerBootloader(string serialNumber, out string error)
     {
         error = string.Empty;
+        // 优先使用 D2XX EP0 FT_VendorCmdSetEx (bRequest=0x23, wValue=0x5AA5, data=5A A5 B0 07)
+        try
+        {
+            uint st = FT_OpenEx(serialNumber, FT_OPEN_BY_SERIAL_NUMBER, out IntPtr vHandle);
+            if (st == FT_OK && vHandle != IntPtr.Zero)
+            {
+                try
+                {
+                    byte[] magic = [0x5A, 0xA5, 0xB0, 0x07];
+                    if (FT_VendorCmdSetEx(vHandle, XLINK_VCMD_JUMP_BL_WVAL, magic, (ushort)magic.Length) == FT_OK)
+                    {
+                        return true;
+                    }
+                }
+                catch (EntryPointNotFoundException)
+                {
+                    // 旧版 ftd2xx.dll 回退到 MPSSE 0xF0
+                }
+                finally
+                {
+                    FT_Close(vHandle);
+                }
+            }
+        }
+        catch (DllNotFoundException)
+        {
+            error = "未找到 ftd2xx.dll，请确认已安装 FTDI D2XX 驱动";
+            return false;
+        }
+
+        // 向后兼容旧版固件 (MPSSE 0xF0)
         if (!OpenMpsse(serialNumber, out IntPtr handle, out error))
             return false;
 

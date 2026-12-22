@@ -458,7 +458,9 @@ volatile u32 dbg_buf_mode    = 0;
 /* ISR 内统计计数器（弱定义，便于在干净的 CherryUSB_Fork 下直接链接） */
 __attribute__((weak)) volatile uint32_t dbg_cnt_isr_in = 0;
 __attribute__((weak)) volatile uint32_t dbg_cnt_isr_out = 0;
+#if FTDI_ENABLE_LEGACY_EP0_93_95
 static uint8_t dbg_diag_buf[96];       // 诊断请求回复缓冲区
+#endif
 //TODO:改进列表,参考ftdi_sio.c内的说明
 // typedef struct {
 // 	//enum ftdi_chip_type chip_type; //不需要动态切换ftdi设备，这里就不定义芯片类型了。
@@ -836,9 +838,68 @@ void ftdi_poll_pending_reset(void)
 	APP_2_IAP();
 }
 
+void ftdi_fill_version_info(uint8_t resp[16])
+{
+	const bl_info_t *bl = (const bl_info_t *)BL_INFO_ADDR;
+	uint8_t bl_maj = 0, bl_min = 0, bl_pat = 0;
+	if (bl->magic == BL_INFO_MAGIC) {
+		bl_maj = bl->ver_major;
+		bl_min = bl->ver_minor;
+		bl_pat = bl->ver_patch;
+	}
+	uint8_t hw_flags = 0;
+#if (USE_HWSPI == 1)
+	hw_flags |= (1U << 0);
+#endif
+#if defined(FTDI_FORCE_USB_FS) && (FTDI_FORCE_USB_FS == 1)
+	hw_flags |= (1U << 1);
+#endif
+#if defined(BOOTLOADER_BTN_ENABLE) && (BOOTLOADER_BTN_ENABLE == 1)
+	hw_flags |= (1U << 2);
+#endif
+#if defined(TARGET_NRST_ENABLE) && (TARGET_NRST_ENABLE == 1)
+	hw_flags |= (1U << 3);
+#endif
+#if defined(TARGET_VREF_ENABLE) && (TARGET_VREF_ENABLE == 1)
+	hw_flags |= (1U << 4);
+#endif
+#if defined(FTDI_UID_SERIAL) && (FTDI_UID_SERIAL == 1)
+	hw_flags |= (1U << 5);
+#endif
+#if (FTDI_DEV != FT232H)
+	hw_flags |= (1U << 6);
+#endif
+	uint8_t extra_intf = 0;
+#if defined(FTDI_EXTRA_INTF_HID) && (FTDI_DEV != FT232H)
+	extra_intf = 1;
+#elif defined(FTDI_EXTRA_INTF_WINUSB) && (FTDI_DEV != FT232H)
+	extra_intf = 2;
+#endif
+	uint32_t uid_h = ftdi_uid_hash32();
+	resp[0]  = 0xACU;
+	resp[1]  = 0xF0U;
+	resp[2]  = (uint8_t)APP_VER_MAJOR;
+	resp[3]  = (uint8_t)APP_VER_MINOR;
+	resp[4]  = (uint8_t)APP_VER_PATCH;
+	resp[5]  = bl_maj;
+	resp[6]  = bl_min;
+	resp[7]  = bl_pat;
+	resp[8]  = hw_flags;
+	resp[9]  = extra_intf;
+	resp[10] = (uint8_t)(uid_h >> 24);
+	resp[11] = (uint8_t)(uid_h >> 16);
+	resp[12] = (uint8_t)(uid_h >> 8);
+	resp[13] = (uint8_t)(uid_h);
+	resp[14] = (uint8_t)(g_usb_mps == USB_HS_PACKET_SIZE ? 1U : 0U);
+	resp[15] = 0x55U;
+}
+
 static 	uint16_t eeprom_buf,data_buf;
+static 	uint8_t  vcmd_resp_buf[16];
 int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8_t **data, uint32_t *len)
 {
+	const uint8_t *out_data = (data != NULL) ? *data : NULL;
+	uint32_t out_len = (len != NULL) ? *len : 0U;
 
 	int port = setup->wIndex&0xff;
 	if(port < 1 || port > 2)
@@ -850,6 +911,46 @@ int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8
 	*len = 0;
 
 	switch (setup->bRequest) {
+#if defined(FTDI_ENABLE_VENDOR_CMD_20_23) && (FTDI_ENABLE_VENDOR_CMD_20_23 == 1)
+	case SIO_VENDOR_CMD_GETEX_REQUEST: /* 0x22: FT_VendorCmdGetEx (IN) */
+		if ((setup->bmRequestType & USB_REQUEST_DIR_MASK) == USB_REQUEST_DIR_IN &&
+			setup->wValue == XLINK_VCMD_GET_INFO_WVAL) {
+			ftdi_fill_version_info(vcmd_resp_buf);
+			*data = vcmd_resp_buf;
+			*len = sizeof(vcmd_resp_buf);
+			break;
+		}
+		return -1;
+	case SIO_VENDOR_CMD_SETEX_REQUEST: /* 0x23: FT_VendorCmdSetEx (OUT) */
+		if ((setup->bmRequestType & USB_REQUEST_DIR_MASK) == USB_REQUEST_DIR_OUT &&
+			out_data != NULL && out_len >= 4U) {
+			if (setup->wValue == XLINK_VCMD_JUMP_BL_WVAL &&
+				out_data[0] == 0x5AU && out_data[1] == 0xA5U &&
+				out_data[2] == 0xB0U && out_data[3] == 0x07U) {
+				ftdi_request_bootloader_jump();
+				break;
+			}
+			if (setup->wValue == XLINK_VCMD_SYS_RESET_WVAL &&
+				out_data[0] == 0x5AU && out_data[1] == 0xA5U &&
+				out_data[2] == 0x52U && out_data[3] == 0x53U) {
+				pending_reset_deadline = time_ms + 25;
+				pending_reset_mode = 1;
+				break;
+			}
+		}
+		return -1;
+	case SIO_VENDOR_CMD_SET_REQUEST: /* 0x21: FT_VendorCmdSet (OUT, 8-bit wValue) */
+		if ((setup->bmRequestType & USB_REQUEST_DIR_MASK) == USB_REQUEST_DIR_OUT &&
+			setup->wValue == XLINK_VCMD_SET_REQ_BYTE &&
+			out_data != NULL && out_len >= 4U &&
+			out_data[0] == 0x5AU && out_data[1] == 0xA5U &&
+			out_data[2] == 0xB0U && out_data[3] == 0x07U) {
+			ftdi_request_bootloader_jump();
+			break;
+		}
+		return -1;
+#endif
+#if defined(FTDI_ENABLE_LEGACY_EP0_93_95) && (FTDI_ENABLE_LEGACY_EP0_93_95 == 1)
 	case SIO_DIAG_REQUEST:
 		{
 			uint32_t *p = (uint32_t*)dbg_diag_buf;
@@ -878,6 +979,7 @@ int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8
 			*len = 84;
 		}
 		break;
+#endif
 	case SIO_READ_EEPROM_REQUEST:
 		if(setup->wIndex<EEPROM_WORD_LEN){ //直接按照最大值（128）来做也可以兼容的，因为这里索引是主机传输的
 			eeprom_buf = ftdi_eeprom_info[setup->wIndex];
@@ -890,6 +992,7 @@ int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8
 	case SIO_WRITE_EEPROM_REQUEST: //不实现
 	case SIO_ERASE_EEPROM_REQUEST:
 		break;
+#if defined(FTDI_ENABLE_LEGACY_EP0_93_95) && (FTDI_ENABLE_LEGACY_EP0_93_95 == 1)
 	case SIO_JUMP_BOOTLOADER_REQUEST:
 		USB_LOG_INFO("SIO_JUMP_BOOTLOADER_REQUEST: value %04x, index %04x\n", setup->wValue, setup->wIndex);
 		if (setup->wValue == SIO_JUMP_BOOTLOADER_MAGIC &&
@@ -907,6 +1010,7 @@ int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8
 			pending_reset_mode = 1;
 		}
 		break;
+#endif
 	case SIO_RESET_REQUEST:
 		USB_LOG_INFO("SIO_RESET_REQUEST: type %02x request %02x, value %04x, index %04x, length %04x\n",
 			setup->bmRequestType, setup->bRequest, setup->wValue, setup->wIndex, setup->wLength);

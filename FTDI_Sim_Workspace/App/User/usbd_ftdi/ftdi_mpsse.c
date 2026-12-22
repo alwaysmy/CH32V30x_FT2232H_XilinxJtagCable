@@ -905,11 +905,13 @@ int mpsse_execute(uint8_t *req, int req_size)
 								/* 必须消耗 2 字节参数，防止后续命令流错位 */
 								m_state = MPSSE_RCV0;
 								break;
+#if defined(FTDI_ENABLE_MPSSE_CUSTOM_F0) && (FTDI_ENABLE_MPSSE_CUSTOM_F0 == 1)
 							case 0xF0:
-								/* 免驱带内管理指令 (5 字节魔术字: 版本查询 / 软触发进入 Bootloader) */
+								/* 历史免驱带内管理指令 (默认关闭，已迁移至 D2XX EP0 VendorCmd 0x21/0x22/0x23) */
 								m_slen = 0;
 								m_state = MPSSE_CUSTOM_F0;
 								break;
+#endif
 							default:
 								jtag_write(MPSSE_BADCOMMAND_HEAD);
 								jtag_write(m_cmd);
@@ -1564,6 +1566,7 @@ mpsse_idle_done:
 				}
 				break;
 			}
+#if defined(FTDI_ENABLE_MPSSE_CUSTOM_F0) && (FTDI_ENABLE_MPSSE_CUSTOM_F0 == 1)
 			case MPSSE_CUSTOM_F0:
 			{
 				m_buf[m_slen++] = req[rp++];
@@ -1571,52 +1574,8 @@ mpsse_idle_done:
 					if (m_buf[0] == 0x5AU && m_buf[1] == 0xA5U &&
 					    m_buf[2] == 0x1FU && m_buf[3] == 0x00U) {
 						/* 查询 App + Bootloader 版本与硬件配置标志 (16 字节响应) */
-						const bl_info_t *bl = (const bl_info_t *)BL_INFO_ADDR;
-						uint8_t bl_maj = 0, bl_min = 0, bl_pat = 0;
-						if (bl->magic == BL_INFO_MAGIC) {
-							bl_maj = bl->ver_major;
-							bl_min = bl->ver_minor;
-							bl_pat = bl->ver_patch;
-						}
-						uint8_t hw_flags = 0;
-#if (USE_HWSPI == 1)
-						hw_flags |= (1U << 0);
-#endif
-#if defined(FTDI_FORCE_USB_FS) && (FTDI_FORCE_USB_FS == 1)
-						hw_flags |= (1U << 1);
-#endif
-#if defined(BOOTLOADER_BTN_ENABLE) && (BOOTLOADER_BTN_ENABLE == 1)
-						hw_flags |= (1U << 2);
-#endif
-#if defined(TARGET_NRST_ENABLE) && (TARGET_NRST_ENABLE == 1)
-						hw_flags |= (1U << 3);
-#endif
-#if defined(TARGET_VREF_ENABLE) && (TARGET_VREF_ENABLE == 1)
-						hw_flags |= (1U << 4);
-#endif
-#if defined(FTDI_UID_SERIAL) && (FTDI_UID_SERIAL == 1)
-						hw_flags |= (1U << 5);
-#endif
-#if (FTDI_DEV != FT232H)
-						hw_flags |= (1U << 6);
-#endif
-						uint8_t extra_intf = 0;
-#if defined(FTDI_EXTRA_INTF_HID) && (FTDI_DEV != FT232H)
-						extra_intf = 1;
-#elif defined(FTDI_EXTRA_INTF_WINUSB) && (FTDI_DEV != FT232H)
-						extra_intf = 2;
-#endif
-						uint32_t uid_h = ftdi_uid_hash32();
-						uint8_t resp[16] = {
-							0xACU, 0xF0U,
-							(uint8_t)APP_VER_MAJOR, (uint8_t)APP_VER_MINOR, (uint8_t)APP_VER_PATCH,
-							bl_maj, bl_min, bl_pat,
-							hw_flags, extra_intf,
-							(uint8_t)(uid_h >> 24), (uint8_t)(uid_h >> 16),
-							(uint8_t)(uid_h >> 8),  (uint8_t)(uid_h),
-							(uint8_t)(g_usb_mps == USB_HS_PACKET_SIZE ? 1U : 0U),
-							0x55U
-						};
+						uint8_t resp[16];
+						ftdi_fill_version_info(resp);
 						jtag_write_bulk(resp, sizeof(resp));
 						jtag_flush_resp(0);
 					} else if (m_buf[0] == 0x5AU && m_buf[1] == 0xA5U &&
@@ -1635,6 +1594,7 @@ mpsse_idle_done:
 				}
 				break;
 			}
+#endif
 			default:
 				break;
 		}
