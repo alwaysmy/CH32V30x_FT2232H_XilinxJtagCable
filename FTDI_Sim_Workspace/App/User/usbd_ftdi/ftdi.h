@@ -132,9 +132,6 @@ u8 jtag_trans_tms_1(u8 data, u16 bcnt, u16 delay);
 
 void ftdi_timer_handle(void);
 
-extern void JTAG_Port_SwTo_SPIMode( u8 fisrtbit,u8 cpol);
-extern void JTAG_Port_SwTo_GPIOMode( void );
-
 #endif
 
 /******************************************************************************/
