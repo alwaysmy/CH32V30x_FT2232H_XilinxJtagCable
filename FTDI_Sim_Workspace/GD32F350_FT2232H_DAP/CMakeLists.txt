@@ -115,6 +115,8 @@ if(BOARD_PROFILE STREQUAL "GD32F350G8")
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/class/hid"
     )
 
+    option(USE_BOOTLOADER "Build GD32F350 App @ 0x08005000 + 20KB WinUSB Bootloader + merged image" ON)
+
     set(GD32_CPU_FLAGS -mcpu=cortex-m4 -mthumb -mfloat-abi=soft)
     target_compile_options("${TARGET_ARTIFACT}" PRIVATE
         ${GD32_CPU_FLAGS}
@@ -125,7 +127,16 @@ if(BOARD_PROFILE STREQUAL "GD32F350G8")
         $<$<COMPILE_LANGUAGE:C>:-std=gnu11 -Wall -Wextra -Wno-unused-parameter>
     )
 
-    set(LINKER_SCRIPT "${GD32_BSP}/ldscripts/gd32f3x0_flash.ld")
+    if(USE_BOOTLOADER)
+        set(LINKER_SCRIPT "${GD32_BSP}/ldscripts/gd32f3x0_app.ld")
+        target_compile_definitions("${TARGET_ARTIFACT}" PRIVATE
+            APP_FLASH_BASE=0x08005000U
+            VECT_TAB_OFFSET=0x5000U
+        )
+    else()
+        set(LINKER_SCRIPT "${GD32_BSP}/ldscripts/gd32f3x0_flash.ld")
+    endif()
+
     target_link_options("${TARGET_ARTIFACT}" PRIVATE
         ${GD32_CPU_FLAGS}
         -T "${LINKER_SCRIPT}"
@@ -140,6 +151,72 @@ if(BOARD_PROFILE STREQUAL "GD32F350G8")
         COMMAND ${CMAKE_OBJCOPY} -O ihex   "${TARGET_ARTIFACT}" "${PROJECT_NAME}.hex"
         COMMAND ${CMAKE_SIZE} --format=berkeley "${TARGET_ARTIFACT}"
     )
+
+    if(USE_BOOTLOADER)
+        set(BL_TARGET "GD32F350_Bootloader.elf")
+        set(BL_SRC_FILES
+            "${GD32_BSP}/gcc_startup/startup_gd32f3x0.S"
+            "${GD32_BSP}/firmware/cmsis/src/system_gd32f3x0.c"
+            "${GD32_BSP}/firmware/GD32F3x0_standard_peripheral/Source/gd32f3x0_rcu.c"
+            "${GD32_BSP}/firmware/GD32F3x0_standard_peripheral/Source/gd32f3x0_gpio.c"
+            "${GD32_BSP}/firmware/GD32F3x0_standard_peripheral/Source/gd32f3x0_misc.c"
+            "${GD32_BSP}/firmware/GD32F3x0_standard_peripheral/Source/gd32f3x0_fmc.c"
+            "${GD32_BSP}/dwc2/usb_dc_dwc2.c"
+            "${GD32_BSP}/dwc2/usb_glue_gd.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/core/usbd_core.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Bootloader/bl_iap.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Bootloader/bl_usb.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Bootloader/bl_main.c"
+        )
+        add_executable("${BL_TARGET}" ${BL_SRC_FILES})
+        target_compile_definitions("${BL_TARGET}" PRIVATE
+            BOARD_GD32F350G8=1
+            GD32F350
+            USE_STDPERIPH_DRIVER
+            VECT_TAB_OFFSET=0x00U
+        )
+        target_include_directories("${BL_TARGET}" PRIVATE
+            "${GD32_BSP}"
+            "${GD32_BSP}/dwc2"
+            "${GD32_BSP}/firmware/cmsis/inc"
+            "${GD32_BSP}/firmware/GD32F3x0_standard_peripheral/Include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Bootloader"
+            "${CMAKE_CURRENT_SOURCE_DIR}/User/usbd_ftdi"
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/core"
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/common"
+        )
+        target_compile_options("${BL_TARGET}" PRIVATE
+            ${GD32_CPU_FLAGS}
+            -Os
+            -ffunction-sections
+            -fdata-sections
+            -fno-common
+            $<$<COMPILE_LANGUAGE:C>:-std=gnu11 -Wall -Wextra -Wno-unused-parameter>
+        )
+        target_link_options("${BL_TARGET}" PRIVATE
+            ${GD32_CPU_FLAGS}
+            -T "${CMAKE_CURRENT_SOURCE_DIR}/Bootloader/gd32_bl_flash.ld"
+            -Wl,--gc-sections
+            -Wl,-Map=GD32F350_Bootloader.map
+            --specs=nano.specs
+            --specs=nosys.specs
+        )
+        add_custom_command(TARGET "${BL_TARGET}" POST_BUILD
+            COMMAND ${CMAKE_OBJCOPY} -O binary --gap-fill 0xFF "${BL_TARGET}" "GD32F350_Bootloader.bin"
+            COMMAND ${CMAKE_OBJCOPY} -O ihex   "${BL_TARGET}" "GD32F350_Bootloader.hex"
+            COMMAND ${CMAKE_SIZE} --format=berkeley "${BL_TARGET}"
+        )
+
+        add_custom_target(GD32F350_Merged ALL
+            DEPENDS "${BL_TARGET}" "${TARGET_ARTIFACT}"
+            COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/Bootloader/merge_firmware.py"
+                "${CMAKE_CURRENT_BINARY_DIR}/GD32F350_Bootloader.bin"
+                "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}.bin"
+                "${CMAKE_CURRENT_BINARY_DIR}/GD32F350_XLink_Merged.bin"
+                "${CMAKE_CURRENT_BINARY_DIR}/GD32F350_XLink_Merged.hex"
+            COMMENT "Merging GD32F350 Bootloader + App into GD32F350_XLink_Merged.bin/.hex"
+        )
+    endif()
     return()
 endif()
 

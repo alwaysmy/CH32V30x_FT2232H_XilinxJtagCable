@@ -1507,14 +1507,12 @@ int mpsse_execute(uint8_t *req, int req_size)
 					    m_buf[2] == 0x1FU && m_buf[3] == 0x00U) {
 						/* 查询 App + Bootloader 版本与硬件配置标志 (16 字节响应) */
 						uint8_t bl_maj = 0, bl_min = 0, bl_pat = 0;
-#ifndef BOARD_GD32F350G8
 						const bl_info_t *bl = (const bl_info_t *)BL_INFO_ADDR;
 						if (bl->magic == BL_INFO_MAGIC) {
 							bl_maj = bl->ver_major;
 							bl_min = bl->ver_minor;
 							bl_pat = bl->ver_patch;
 						}
-#endif
 						uint8_t hw_flags = 0;
 #if (USE_HWSPI == 1)
 						hw_flags |= (1U << 0);

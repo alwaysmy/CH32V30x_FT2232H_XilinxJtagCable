@@ -10,6 +10,8 @@
 void dap_transport_init(uint16_t packet_size, const char *serial_str);
 void dap_transport_start_rx(uint8_t busid, uint8_t out_ep);
 void dap_transport_reset(void);
+void dap_transport_on_set_interface(void);
+void dap_transport_on_clr_halt(uint8_t ep);
 
 /* Called from USB EP5 OUT ISR — queues request and immediately arms next RX slot */
 void dap_transport_on_rx_isr(uint8_t busid, uint8_t out_ep, uint32_t len);

@@ -5,7 +5,7 @@
 #define BIT(x) ((uint32_t)((uint32_t)0x01U << (x)))
 #endif
 
-/* Direct register macros for PA5 (SWCLK), PA7 (SWDIO), PA1 (nRESET), PA0 (nTRST) */
+/* Direct register macros for PB6 (SWCLK), PB7 (SWDIO), PB5 (nRESET), PA0 (nTRST) */
 #define SWCLK_SET()     (GPIO_BOP(GPIOB) = GPIO_PIN_6)
 #define SWCLK_CLR()     (GPIO_BC(GPIOB)  = GPIO_PIN_6)
 #define SWCLK_IN()      ((GPIO_ISTAT(GPIOB) >> 6) & 1U)
@@ -61,13 +61,13 @@ void dap_phy_init(void)
     rcu_periph_clock_enable(RCU_GPIOA);
     rcu_periph_clock_enable(RCU_GPIOB);
 
-    /* PA5 (SWCLK), PA7 (SWDIO): push-pull 50MHz, pull-up */
+    /* PB6 (SWCLK), PB7 (SWDIO): push-pull 50MHz, pull-up */
     gpio_mode_set(GPIOB, GPIO_MODE_OUTPUT, GPIO_PUPD_PULLUP, GPIO_PIN_6 | GPIO_PIN_7);
     gpio_output_options_set(GPIOB, GPIO_OTYPE_PP, GPIO_OSPEED_50MHZ, GPIO_PIN_6 | GPIO_PIN_7);
     SWCLK_SET();
     SWDIO_SET();
 
-    /* PA1 (nRESET): open-drain + pull-up, released high */
+    /* PB5 (nRESET): open-drain + pull-up, released high */
     gpio_mode_set(GPIOB, GPIO_MODE_OUTPUT, GPIO_PUPD_PULLUP, GPIO_PIN_5);
     gpio_output_options_set(GPIOB, GPIO_OTYPE_OD, GPIO_OSPEED_50MHZ, GPIO_PIN_5);
     nRESET_SET();
@@ -88,6 +88,13 @@ void dap_phy_set_clock(uint32_t clock_hz)
 {
     if (clock_hz == 0U) {
         s_clock_delay = 10U;
+        return;
+    }
+    if (clock_hz < 1000U) {
+        clock_hz = 1000U;
+    }
+    if (clock_hz >= (SystemCoreClock / 2U)) {
+        s_clock_delay = 0U;
         return;
     }
     /* Half-period cycles minus ~12 cycles of GPIO overhead */
@@ -122,6 +129,8 @@ static inline uint8_t read_swj_pins_now(void)
 
 uint8_t dap_phy_swj_pins(uint8_t pin_out, uint8_t pin_sel, uint32_t wait_us)
 {
+    pin_sel &= (DAP_SWJ_SWCLK_TCK | DAP_SWJ_SWDIO_TMS | DAP_SWJ_nTRST | DAP_SWJ_nRESET);
+
     if (pin_sel & DAP_SWJ_SWCLK_TCK) {
         if (pin_out & DAP_SWJ_SWCLK_TCK) SWCLK_SET(); else SWCLK_CLR();
     }
@@ -136,16 +145,17 @@ uint8_t dap_phy_swj_pins(uint8_t pin_out, uint8_t pin_sel, uint32_t wait_us)
         if (pin_out & DAP_SWJ_nRESET) nRESET_SET(); else nRESET_CLR();
     }
 
-    if (wait_us > 0U) {
-        uint32_t waited = 0U;
-        while (waited < wait_us) {
-            uint8_t cur = read_swj_pins_now();
-            if (((cur ^ pin_out) & pin_sel) == 0U) {
-                return cur;
-            }
-            dap_phy_delay_us(10U);
-            waited += 10U;
+    if (wait_us > 3000000U) {
+        wait_us = 3000000U; /* CMSIS-DAP spec max wait = 3 s */
+    }
+    while (wait_us > 0U) {
+        uint8_t cur = read_swj_pins_now();
+        if (((cur ^ pin_out) & pin_sel) == 0U) {
+            return cur;
         }
+        uint32_t step = (wait_us > 10U) ? 10U : wait_us;
+        dap_phy_delay_us(step);
+        wait_us -= step;
     }
     return read_swj_pins_now();
 }

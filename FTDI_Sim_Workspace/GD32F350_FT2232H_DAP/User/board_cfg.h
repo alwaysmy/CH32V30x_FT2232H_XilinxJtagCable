@@ -328,8 +328,10 @@
 #define XLINK_USB_SN_PREFIX    "XL"
 #endif
 
+#endif /* BOARD_GD32F350G8 */
+
 /* ============================================================================
- * Bootloader V2.0 共享元数据与防变砖备份寄存器协议
+ * Bootloader V2.x 共享元数据与防变砖备份寄存器协议 (GD32F350 & CH32V30x 统一)
  * ============================================================================ */
 #define BL_INFO_ADDR           0x08004FC0U
 #define BL_INFO_MAGIC          0x4654424CU /* "FTBL" */
@@ -349,7 +351,5 @@ typedef struct __attribute__((packed)) {
     uint32_t flash_end;
     char     name[16];
 } bl_info_t;
-
-#endif /* BOARD_GD32F350G8 */
 
 #endif /* _BOARD_CFG_H_ */

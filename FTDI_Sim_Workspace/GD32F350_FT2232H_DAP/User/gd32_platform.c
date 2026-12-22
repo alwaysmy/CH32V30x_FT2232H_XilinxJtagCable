@@ -23,9 +23,12 @@ static u64 get_time_ms_atomic(void)
     return now;
 }
 
+extern volatile uint32_t g_ms_tick;
+
 void SysTick_Handler(void)
 {
     time_ms++;
+    g_ms_tick = (uint32_t)time_ms;
 }
 
 void reset_timer(void)
@@ -214,6 +217,17 @@ void USBFS_IRQHandler(void)
     USBD_IRQHandler(0);
 }
 
+void gd32_bkp_write(uint8_t idx, uint16_t val)
+{
+    RCU_APB1EN |= RCU_APB1EN_PMUEN;
+    PMU_CTL |= PMU_CTL_BKPWEN;
+    if (idx == 0U) {
+        RTC_BKP0 = (uint32_t)val;
+    } else if (idx == 1U) {
+        RTC_BKP1 = (uint32_t)val;
+    }
+}
+
 void APP_2_IAP(void)
 {
     NVIC_SystemReset();
@@ -222,22 +236,59 @@ void APP_2_IAP(void)
 }
 
 /* ============================================================================
- * 5. Cortex-M4 异常向量桩
+ * 5. Cortex-M4 异常向量桩与独立看门狗 (FWDGT)
  * ============================================================================ */
-void NMI_Handler(void)        {}
-void HardFault_Handler(void)  { while (1) {} }
-void MemManage_Handler(void)  { while (1) {} }
-void BusFault_Handler(void)   { while (1) {} }
-void UsageFault_Handler(void) { while (1) {} }
+static inline void gd32_fault_reset_now(void)
+{
+    __disable_irq();
+    SCB->AIRCR = (0x5FAUL << 16) | (1UL << 2); /* SYSRESETREQ */
+    __DSB();
+    while (1) {}
+}
+
+void NMI_Handler(void)        { gd32_fault_reset_now(); }
+void HardFault_Handler(void)  { gd32_fault_reset_now(); }
+void MemManage_Handler(void)  { gd32_fault_reset_now(); }
+void BusFault_Handler(void)   { gd32_fault_reset_now(); }
+void UsageFault_Handler(void) { gd32_fault_reset_now(); }
 void SVC_Handler(void)        {}
 void DebugMon_Handler(void)   {}
 void PendSV_Handler(void)     {}
+
+static void gd32_fwdgt_init(void)
+{
+    /* Halt FWDGT while core is stopped under SWD debugger */
+    DBG_CTL0 |= DBG_CTL0_FWDGT_HOLD;
+
+    /* Enable IRC40K and wait bounded */
+    RCU_RSTSCK |= RCU_RSTSCK_IRC40KEN;
+    for (volatile uint32_t t = 0U; t < 200000U; t++) {
+        if ((RCU_RSTSCK & RCU_RSTSCK_IRC40KSTB) != 0U) {
+            break;
+        }
+    }
+
+    /* DIV64 (PSC=4), RLD=3999 -> 6.40s @ 40kHz (4.27s @ worst-case 60kHz IRC40K) */
+    FWDGT_CTL = FWDGT_WRITEACCESS_ENABLE;
+    for (volatile uint32_t t = 0U; t < 200000U; t++) {
+        if ((FWDGT_STAT & FWDGT_STAT_PUD) == 0U) break;
+    }
+    FWDGT_PSC = FWDGT_PSC_DIV64;
+    for (volatile uint32_t t = 0U; t < 200000U; t++) {
+        if ((FWDGT_STAT & FWDGT_STAT_RUD) == 0U) break;
+    }
+    FWDGT_RLD = 3999U;
+    for (volatile uint32_t t = 0U; t < 200000U; t++) {
+        if ((FWDGT_STAT & (FWDGT_STAT_PUD | FWDGT_STAT_RUD)) == 0U) break;
+    }
+    FWDGT_CTL = FWDGT_KEY_RELOAD;
+    FWDGT_CTL = FWDGT_KEY_ENABLE;
+}
 
 /* ============================================================================
  * 6. 主入口: FT2232H MPSSE JTAG (PA4~PA7) + WinUSB CMSIS-DAP v2 (PB5~PB7)
  * ============================================================================ */
 extern volatile int m_state;
-extern volatile uint32_t g_ms_tick;
 extern void usbd_dwc2_in_recover(uint8_t busid);
 extern void usbd_dwc2_out_recover(uint8_t busid);
 extern void ftdi_poll_pending_ctrl(void);
@@ -246,6 +297,11 @@ extern void ftdi_poll_pending_reset(void);
 
 int main(void)
 {
+#if defined(APP_FLASH_BASE) && (APP_FLASH_BASE != 0x08000000U)
+    SCB->VTOR = (uint32_t)APP_FLASH_BASE;
+    __DSB();
+    __ISB();
+#endif
     gd32_clock_apply_profile();
     rcu_periph_clock_enable(RCU_GPIOA);
     rcu_periph_clock_enable(RCU_GPIOB);
@@ -262,12 +318,24 @@ int main(void)
     ftdev_init();
     usb_dc_user_init(0, USBFS_REG_BASE);
     m_state = MPSSE_IDLE;
+    gd32_fwdgt_init();
+
+    uint8_t boot_confirmed = 0U;
 
     while (1) {
+        FWDGT_CTL = FWDGT_KEY_RELOAD;
+        g_ms_tick = (uint32_t)time_ms;
         ftdi_poll_pending_ctrl();
         ftdi_poll_extra_intf();
         soft_timer_task();
-        g_ms_tick = (uint32_t)time_ms;
+
+        /* 稳定运行 500 ms 后向 Bootloader 装甲 B 确认健康启动，清除 RTC_BKP0/BKP1 */
+        if (!boot_confirmed && time_ms >= 500U) {
+            boot_confirmed = 1U;
+            gd32_bkp_write(0U, 0x0000U);
+            gd32_bkp_write(1U, 0x0000U);
+        }
+
         usbd_dwc2_in_recover(0);
         usbd_dwc2_out_recover(0);
         led_status_task(time_ms);

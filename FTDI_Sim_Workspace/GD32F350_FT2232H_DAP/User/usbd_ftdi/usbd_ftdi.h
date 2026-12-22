@@ -94,6 +94,14 @@ int ftdi_jtag_ctrl_pending(void);
 #define SIO_JUMP_BOOTLOADER_MAGIC     0x5AA5 /* 安全验证值 */
 #define SIO_DIAG_REQUEST              0x95 /* 读取调试计数器 */
 #define SIO_SYSTEM_RESET_REQUEST      0x94 /* 触发系统复位（不进 bootloader） */
+
+/* XLinkStudio D2XX FT_ReadEE/FT_WriteEE 扩展管理地址（与 CH32 App V2.x 完全一致） */
+#define XLINK_EE_INFO_BASE_WORD       0x5A00U
+#define XLINK_EE_INFO_WORD_COUNT      8U
+#define XLINK_EE_JUMP_BL_WORD         0x5AA5U
+#define XLINK_EE_JUMP_BL_VAL          0xB007U
+#define XLINK_EE_SYS_RESET_WORD       0x5AA5U
+#define XLINK_EE_SYS_RESET_VAL        0x5253U
 /******************************************************************************/
 
 /* FTDI_SIO_RESET */

@@ -847,7 +847,10 @@ void ftdi_poll_pending_reset(void)
 		BKP_WriteBackupRegister(BKP_DR1, SIO_JUMP_BOOTLOADER_MAGIC);
 	}
 #else
-	(void)mode;
+	if (mode == 2) {
+		extern void gd32_bkp_write(uint8_t idx, uint16_t val);
+		gd32_bkp_write(0U, SIO_JUMP_BOOTLOADER_MAGIC);
+	}
 #endif
 	/* 主动断开 USB 并短延时，确保主机检测到干净热拔插 */
 	usbd_deinitialize(0);
@@ -855,7 +858,64 @@ void ftdi_poll_pending_reset(void)
 	APP_2_IAP();
 }
 
+void ftdi_fill_version_info(uint8_t resp[16])
+{
+	const bl_info_t *bl = (const bl_info_t *)BL_INFO_ADDR;
+	uint8_t bl_maj = 0, bl_min = 0, bl_pat = 0;
+	if (bl->magic == BL_INFO_MAGIC) {
+		bl_maj = bl->ver_major;
+		bl_min = bl->ver_minor;
+		bl_pat = bl->ver_patch;
+	}
+	uint8_t hw_flags = 0;
+#if (USE_HWSPI == 1)
+	hw_flags |= (1U << 0);
+#endif
+#if defined(FTDI_FORCE_USB_FS) && (FTDI_FORCE_USB_FS == 1)
+	hw_flags |= (1U << 1);
+#endif
+#if defined(BOOTLOADER_BTN_ENABLE) && (BOOTLOADER_BTN_ENABLE == 1)
+	hw_flags |= (1U << 2);
+#endif
+#if defined(TARGET_NRST_ENABLE) && (TARGET_NRST_ENABLE == 1)
+	hw_flags |= (1U << 3);
+#endif
+#if defined(TARGET_VREF_ENABLE) && (TARGET_VREF_ENABLE == 1)
+	hw_flags |= (1U << 4);
+#endif
+#if defined(FTDI_UID_SERIAL) && (FTDI_UID_SERIAL == 1)
+	hw_flags |= (1U << 5);
+#endif
+#if (FTDI_DEV != FT232H)
+	hw_flags |= (1U << 6);
+#endif
+	uint8_t extra_intf = 0;
+#if defined(FTDI_EXTRA_INTF_HID) && (FTDI_DEV != FT232H)
+	extra_intf = 1;
+#elif defined(FTDI_EXTRA_INTF_WINUSB) && (FTDI_DEV != FT232H)
+	extra_intf = 2;
+#endif
+	uint32_t uid_h = ftdi_uid_hash32();
+	resp[0]  = 0xACU;
+	resp[1]  = 0xF0U;
+	resp[2]  = (uint8_t)APP_VER_MAJOR;
+	resp[3]  = (uint8_t)APP_VER_MINOR;
+	resp[4]  = (uint8_t)APP_VER_PATCH;
+	resp[5]  = bl_maj;
+	resp[6]  = bl_min;
+	resp[7]  = bl_pat;
+	resp[8]  = hw_flags;
+	resp[9]  = extra_intf;
+	resp[10] = (uint8_t)(uid_h >> 24);
+	resp[11] = (uint8_t)(uid_h >> 16);
+	resp[12] = (uint8_t)(uid_h >> 8);
+	resp[13] = (uint8_t)(uid_h);
+	resp[14] = (uint8_t)(g_usb_mps == USB_HS_PACKET_SIZE ? 1U : 0U);
+	resp[15] = 0x55U;
+}
+
 static 	uint16_t eeprom_buf,data_buf;
+static 	uint8_t  vcmd_resp_buf[16];
 int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8_t **data, uint32_t *len)
 {
 
@@ -900,13 +960,28 @@ int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8
 	case SIO_READ_EEPROM_REQUEST:
 		if(setup->wIndex<EEPROM_WORD_LEN){ //直接按照最大值（128）来做也可以兼容的，因为这里索引是主机传输的
 			eeprom_buf = ftdi_eeprom_info[setup->wIndex];
+		}else if(setup->wIndex >= XLINK_EE_INFO_BASE_WORD &&
+		         setup->wIndex < (XLINK_EE_INFO_BASE_WORD + XLINK_EE_INFO_WORD_COUNT)){
+			uint32_t off = (uint32_t)(setup->wIndex - XLINK_EE_INFO_BASE_WORD) * 2U;
+			ftdi_fill_version_info(vcmd_resp_buf);
+			eeprom_buf = (uint16_t)vcmd_resp_buf[off] |
+			             ((uint16_t)vcmd_resp_buf[off + 1U] << 8);
 		}else{
 			eeprom_buf = 0;
 		}
 		*data = (uint8_t*)&eeprom_buf;
 		*len = 2;
 		break;
-	case SIO_WRITE_EEPROM_REQUEST: //不实现
+	case SIO_WRITE_EEPROM_REQUEST:
+		if (setup->wIndex == XLINK_EE_JUMP_BL_WORD &&
+			setup->wValue == XLINK_EE_JUMP_BL_VAL) {
+			ftdi_request_bootloader_jump();
+		} else if (setup->wIndex == XLINK_EE_SYS_RESET_WORD &&
+			setup->wValue == XLINK_EE_SYS_RESET_VAL) {
+			pending_reset_deadline = time_ms + 25;
+			pending_reset_mode = 1;
+		}
+		break;
 	case SIO_ERASE_EEPROM_REQUEST:
 		break;
 	case SIO_JUMP_BOOTLOADER_REQUEST:
@@ -1127,6 +1202,19 @@ static void extra_in_callback(uint8_t busid, uint8_t ep, uint32_t nbytes)
 	dap_transport_on_tx_done_isr(busid, EXTRA_IN_EP);
 }
 
+static void extra_winusb_notify_handler(uint8_t busid, uint8_t event, void *arg)
+{
+	extra_usb_busid = busid;
+	if (event == USBD_EVENT_SET_INTERFACE) {
+		dap_transport_on_set_interface();
+	} else if (event == USBD_EVENT_CLR_HALT) {
+		uint8_t ep = (uint8_t)(uintptr_t)arg;
+		if (ep == EXTRA_OUT_EP || ep == EXTRA_IN_EP) {
+			dap_transport_on_clr_halt(ep);
+		}
+	}
+}
+
 static struct usbd_endpoint extra_out_ep = {
 	.ep_addr = EXTRA_OUT_EP,
 	.ep_cb   = extra_out_callback
@@ -1309,6 +1397,7 @@ void usb_dc_user_init(uint8_t busid, uintptr_t reg_base)
 #elif defined(FTDI_EXTRA_INTF_WINUSB)
 	/* Interface 2: Bulk WinUSB (MS OS 2.0, CMSIS-DAP v2 ready) */
 	memset(&extra_intf, 0, sizeof(extra_intf));
+	extra_intf.notify_handler = extra_winusb_notify_handler;
 	usbd_add_interface(busid, &extra_intf);
 	usbd_add_endpoint(busid, &extra_out_ep);
 	usbd_add_endpoint(busid, &extra_in_ep);
