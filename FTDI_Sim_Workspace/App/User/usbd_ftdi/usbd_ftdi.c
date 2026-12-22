@@ -556,6 +556,11 @@ static void jtag_in_submit(uint8_t busid, uint8_t wait_if_busy)
 	if (ret < 0) {
 		dbg_cnt_in_fail++;
 		jtag_write_busy = 0;
+		/* 若缓冲已满且 IN 提交失败（如端点未就绪/复位），丢弃并重置填充游标防止后续写入越界 */
+		if (wait_if_busy || jtag_resp_size >= (int)(g_usb_mps * 2U)) {
+			*(uint16_t *)&jtag_resp_buf[jtag_fill_idx][0] = STATUS_WORD;
+			jtag_resp_size = 2;
+		}
 		NVIC_EnableIRQ(USBHS_IRQn);
 		return;
 	}
@@ -613,9 +618,10 @@ void jtag_flush_resp(uint8_t busid)
 
 void jtag_write(uint8_t byte)
 {
-	uint16_t mps = g_usb_mps;
-	// 每到当前 USB 速率包长边界 (HS=512B, FS=64B) 插入 2 字节 FTDI 状态字
-	if ((jtag_resp_size % mps) == 0) {
+	uint32_t mps = g_usb_mps;
+	uint32_t mask = mps - 1U;
+	// 每到当前 USB 速率包长边界 (HS=512B, FS=64B，均为 2 的幂) 插入 2 字节 FTDI 状态字
+	if (((uint32_t)jtag_resp_size & mask) == 0U) {
 		*(uint16_t *)&jtag_resp_buf[jtag_fill_idx][jtag_resp_size] = STATUS_WORD;
 		jtag_resp_size += 2;
 	}
@@ -630,15 +636,25 @@ void jtag_write(uint8_t byte)
 
 void jtag_write_bulk(const uint8_t *src, int len)
 {
-	uint16_t mps = g_usb_mps;
+	uint32_t mps = g_usb_mps;
+	uint32_t mask = mps - 1U;
 	while (len > 0) {
-		if ((jtag_resp_size % mps) == 0) {
+		uint32_t off = (uint32_t)jtag_resp_size & mask;
+		if (off == 0U) {
 			*(uint16_t *)&jtag_resp_buf[jtag_fill_idx][jtag_resp_size] = STATUS_WORD;
 			jtag_resp_size += 2;
+			off = 2U;
 		}
-		int pkt_rem = (int)mps - (jtag_resp_size % (int)mps);
+		int pkt_rem = (int)(mps - off);
 		int chunk = (len < pkt_rem) ? len : pkt_rem;
-		memcpy(&jtag_resp_buf[jtag_fill_idx][jtag_resp_size], src, (size_t)chunk);
+		uint8_t *dst = &jtag_resp_buf[jtag_fill_idx][jtag_resp_size];
+		if (chunk <= 8) {
+			for (int i = 0; i < chunk; i++) {
+				dst[i] = src[i];
+			}
+		} else {
+			memcpy(dst, src, (size_t)chunk);
+		}
 		jtag_resp_size += chunk;
 		src += chunk;
 		len -= chunk;
@@ -664,6 +680,7 @@ void jtag_handle(void)
 	dbg_cnt_handle++;
 	uint32_t len = jtag_out_len[idx];
 	if (len > 0) {
+		led_notify_activity();
 		mpsse_execute(jtag_req_buf[idx], (int)len);
 	}
 	jtag_out_len[idx] = 0;

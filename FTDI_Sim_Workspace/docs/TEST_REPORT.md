@@ -683,3 +683,28 @@
 
 - **每 32-bit 字固定序列**：`0x4B(3b,0x01) -> 0x1B(1b,0x00) -> 0x3D(4B) -> 0x3F(2b,0x00) -> 0x6F(3b,0x03) -> 0x4B(TMS=0, 24~25b)`。
 - **确定可优化瓶颈**：① `0x1B/0x3F/0x6F`（`3,746` 次/4 KiB）未入内联快路径；② `spi1_dma_burst()` 每 4 KiB 反复开关 `SPI1`（`SPE=1/0`）与重配 `CTLR1` 超 `2,180` 次；③ `jtag_write()` / `jtag_write_bulk()` 内 `% g_usb_mps` 硬件除法约 `3,500` 次/4 KiB；④ `led_notify_activity()` 按指令粒度被调用 `6,000+` 次/4 KiB。
+
+
+#### 21.6.2 `xsdb` 热路径 4 项优化实测（`perf/xsdb-mpsse-hotpath`）与 `A7_CH32V305` 补测（2026-12-22）
+- **优化内容**（`App/User/usbd_ftdi/ftdi_mpsse.c`、`App/User/usbd_ftdi/usbd_ftdi.c`，经 `GPT-6.3 Astra (low)` 静态审核并同步修复 2 项 High 风险：① `spi1_update_prescaler()` 不再在 `USBHS_IRQHandler` 复位路径中直接清 `SPE`，改为 `spi1_dma_burst()` 入口直接比对硬件 `CTLR1`/`CTLR2`；② `jtag_in_submit()` 在满缓冲提交失败时复位填充游标防越界）：
+  1. `SPI1` 常驻 `SPE=1` 硬件寄存器比对复用（省去 4 KiB 周期内 2,180+ 次 `SPE` 启停与 `CTLR1` 重配）；
+  2. `MPSSE_IDLE` 新增 `0x19`/`0x39`/`0x3D`（整包 4~512 B）、`0x1B`、`0x3B`/`0x3F`、`0x6B`/`0x6F` 内联快路径；
+  3. `jtag_write()` / `jtag_write_bulk()` 用位掩码 `& (mps - 1U)` 替代 `% g_usb_mps` 硬件除法，并对 `<= 8 B` 改用内联短拷贝；
+  4. `led_notify_activity()` 由逐指令降频至每 USB OUT 包一次。
+- **PMODMaster（`CH32V307RCT6`, `XL1549C1W` / `1549C1A`, USB-HS + SPI1 36 MHz）实连 `HelloFPGA-7020`（`XC7Z020`）优化前后对比**：
+
+| 测试项 | 优化前（`e9336fa`） | 优化后（`perf/xsdb-mpsse-hotpath`） | 提升幅度 | 真 FT232H（`210251A08870`） | 校验 |
+|---|---:|---:|---:|---:|---|
+| Vivado `xsdb` 4 KiB OCM Read @ `6 MHz` | `118.5 KiB/s` | **`150.5 KiB/s`** (`132.9 ms`) | **+27.0%** | `258.0 KiB/s` | 0 err |
+| Vivado `xsdb` 4 KiB OCM Read @ `10 MHz` | `116.0 KiB/s` | **`151.6 KiB/s`** (`131.9 ms`) | **+30.7%** | `354.5 KiB/s` | 0 err |
+| Vivado `xsdb` 4 KiB OCM Read @ `15 MHz` | `129.4 KiB/s` | **`198.8 KiB/s`** (`100.6 ms`) | **+53.6%** | `397.4 KiB/s` | 0 err |
+| Vivado `xsdb` 4 KiB OCM Read @ `30 MHz` | `137.1 KiB/s` | **`224.6 KiB/s`** (`89.0 ms`) | **+63.8%** | `349.3 KiB/s` | 0 err |
+| D2XX 16 KiB TX(`0x19`) / FD(`0x39`, BYPASS) | `4,079.3` / `1,506.5 KiB/s` | **`4,080.7`** / **`1,515.6 KiB/s`** | +0.0% / +0.6% | `3,231.1` / `1,463.6 KiB/s` | 0 err |
+| D2XX 32 KiB TX(`0x19`) / FD(`0x39`, BYPASS) | `4,092.7` / `1,377.2 KiB/s` | **`4,093.4`** / **`1,384.7 KiB/s`** | +0.0% / +0.5% | `3,242.9` / `1,385.9 KiB/s` | 0 err |
+| Vivado 4.05 MB Bitstream (`top.bit`, 30 MHz ×3) | `1,205 / 997 / 1,225 ms` (峰值 `32.46 Mbps`) | **`1,000 / 993 / 1,230 ms`**（峰值 **`32.59 Mbps`**） | 稳态领先 | `1,239 / 1,242 / 1,382 ms` (峰值 `26.12 Mbps`) | `DONE=1, CRC_ERR=0` |
+| Vivado 36 MHz VIO 回环 + ILA 抓取 | PASS | **PASS**（VIO `a5/3c/f0/5a` 4/4 + ILA `23,494 B`） | — | — | 0 err |
+
+- **`A7_CH32V305`（`CH32V305GBU6`, `XL19E80D` / `19E80DA`, SPI3 + DMA2）实连板载 `xc7a35t`（IDCODE `0x0362d093`, BYPASS `delay=1b`）同步实测**：
+  - D2XX 16 KiB×16：TX(`0x19`) = **`4,092.6 KiB/s`** (`4,190.9 KB/s`)，FD(`0x39`, real BYPASS) = **`1,580.9 KiB/s`** (`1,618.9 KB/s`)，0 误码；
+  - D2XX 32 KiB×8：TX(`0x19`) = **`4,101.0 KiB/s`** (`4,199.4 KB/s`)，FD(`0x39`, real BYPASS) = **`1,385.0 KiB/s`** (`1,418.3 KB/s`)，0 误码；
+  - `xsdb` 链扫描正常识别 `Always TST 19E80DA` -> `xc7a35t (idcode 0362d093)`（无 ARM APU，不执行 OCM 读）。
