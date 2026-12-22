@@ -228,12 +228,11 @@ CH32V307 默认主频 144 MHz 且 `SetSysClockTo144_HSE()` 将 APB1 (PCLK1) 配�
 3. **官方公开 `FT_ReadEE` (`0x90`) / `FT_WriteEE` (`0x91`) 透传 16-bit `wIndex`**：实机实测证实，`FT_ReadEE(h, dwWordOffset, &wVal)` 与 `FT_WriteEE(h, dwWordOffset, wVal)` 在 `FT2232H` 上将完整 16-bit `wIndex` 与 16-bit `wValue` 原样下发至 EP0 且不做长度截断；而真实 93C46/56/66 EEPROM 仅占 `0x0000..0x007F`（128 words），高位地址空间完全空闲。
 
 ### 10.2 免驱升级与版本查询通道决策（最终采用 EEPROM 超越界 EP0 `0x90`/`0x91` 通道）
-综合驱动逆向、实机验证与协议合规要求，固件在 `App/User/usbd_ftdi/usbd_ftdi.h` 中通过 4 个编译开关明确治理各通道：
+综合驱动逆向、实机验证与协议合规要求，固件在 `App/User/usbd_ftdi/usbd_ftdi.h` 中通过 3 个编译开关明确治理各通道（已彻底移除对 FT2232H/FT232H 不可用的 `0x20`–`0x23` 死代码与宏）：
 - **`FTDI_ENABLE_EEPROM_EXT_CMD`（默认 `1`，主通道）**：采用官方公开标准 API `FT_ReadEE (0x90)` / `FT_WriteEE (0x91)` 的超越界地址空间，全 FTDI 型号/全操作系统/全驱动版本通用、纯 EP0 控制传输、不切入也不打断 MPSSE/JTAG/UART 数据通路：
   - **版本查询**：`FT_ReadEE(h, 0x5A00..0x5A07, &word)` → 连续读 8 words（16 B，小端映射 `ftdi_fill_version_info()` 帧 `AC F0 <app_ver> <bl_ver> <hw_flags> <extra_intf> <uid_be> <is_hs> 55`，实测总耗时 `3.11 ms`）。
   - **跳转 Bootloader**：`FT_WriteEE(h, 0x5AA5, 0xB007)` → 需同时匹配 16-bit 地址与 16-bit 魔术字（32-bit 联合校验，错值安全忽略），延迟 25 ms 待 EP0 Status ACK 后复位进 Bootloader。
   - **软复位**：`FT_WriteEE(h, 0x5AA4, 0x5253)` → 延迟 25 ms 后软复位重启。
-- **`FTDI_ENABLE_VENDOR_CMD_20_23`（默认 `0` 关闭）**：保留 `0x21`/`0x22`/`0x23` 代码实现但默认关闭，原因：`ftdibus.sys` 内核白名单拒绝 `FT2232H (0x0700)` 与 `FT232H (0x0900)`。
 - **`FTDI_ENABLE_LEGACY_EP0_93_95`（默认 `0` 关闭）**：停用历史私有 EP0 请求 `0x93` / `0x94` / `0x95`，原因：`0x93`/`0x95` 与 `ftdibus.sys` 内部 `bRequest` 重号，且 D2XX 驱动无法下发任意 `bRequest`。
 - **`FTDI_ENABLE_MPSSE_CUSTOM_F0`（默认 `0` 关闭）**：停用历史 MPSSE 带内 `0xF0` 通道，原因：严格按 FTDI AN_108 §3.1，未知高位指令应立即返回 `0xFA <opcode>` 而不吞后续字节，且带内方式要求设备先切入 MPSSE 模式。关闭后 `0xF0` 严格回 `0xFA 0xF0`；`XLinkStudio`（`D2xxNative.cs`）优先调用 `FT_ReadEE`/`FT_WriteEE`（跳 Bootloader 前先探针读 `0x5A00 == 0xF0AC`），面对老固件自动回退 `0xF0`。
 

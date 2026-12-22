@@ -895,17 +895,11 @@ void ftdi_fill_version_info(uint8_t resp[16])
 }
 
 static 	uint16_t eeprom_buf,data_buf;
-#if (defined(FTDI_ENABLE_VENDOR_CMD_20_23) && (FTDI_ENABLE_VENDOR_CMD_20_23 == 1)) || \
-    (defined(FTDI_ENABLE_EEPROM_EXT_CMD) && (FTDI_ENABLE_EEPROM_EXT_CMD == 1))
+#if defined(FTDI_ENABLE_EEPROM_EXT_CMD) && (FTDI_ENABLE_EEPROM_EXT_CMD == 1)
 static 	uint8_t  vcmd_resp_buf[16];
 #endif
 int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8_t **data, uint32_t *len)
 {
-#if defined(FTDI_ENABLE_VENDOR_CMD_20_23) && (FTDI_ENABLE_VENDOR_CMD_20_23 == 1)
-	const uint8_t *out_data = (data != NULL) ? *data : NULL;
-	uint32_t out_len = (len != NULL) ? *len : 0U;
-#endif
-
 	int port = setup->wIndex&0xff;
 	if(port < 1 || port > 2)
 		port = 1;
@@ -916,45 +910,6 @@ int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8
 	*len = 0;
 
 	switch (setup->bRequest) {
-#if defined(FTDI_ENABLE_VENDOR_CMD_20_23) && (FTDI_ENABLE_VENDOR_CMD_20_23 == 1)
-	case SIO_VENDOR_CMD_GETEX_REQUEST: /* 0x22: FT_VendorCmdGetEx (IN) */
-		if ((setup->bmRequestType & USB_REQUEST_DIR_MASK) == USB_REQUEST_DIR_IN &&
-			setup->wValue == XLINK_VCMD_GET_INFO_WVAL) {
-			ftdi_fill_version_info(vcmd_resp_buf);
-			*data = vcmd_resp_buf;
-			*len = sizeof(vcmd_resp_buf);
-			break;
-		}
-		return -1;
-	case SIO_VENDOR_CMD_SETEX_REQUEST: /* 0x23: FT_VendorCmdSetEx (OUT) */
-		if ((setup->bmRequestType & USB_REQUEST_DIR_MASK) == USB_REQUEST_DIR_OUT &&
-			out_data != NULL && out_len >= 4U) {
-			if (setup->wValue == XLINK_VCMD_JUMP_BL_WVAL &&
-				out_data[0] == 0x5AU && out_data[1] == 0xA5U &&
-				out_data[2] == 0xB0U && out_data[3] == 0x07U) {
-				ftdi_request_bootloader_jump();
-				break;
-			}
-			if (setup->wValue == XLINK_VCMD_SYS_RESET_WVAL &&
-				out_data[0] == 0x5AU && out_data[1] == 0xA5U &&
-				out_data[2] == 0x52U && out_data[3] == 0x53U) {
-				pending_reset_deadline = time_ms + 25;
-				pending_reset_mode = 1;
-				break;
-			}
-		}
-		return -1;
-	case SIO_VENDOR_CMD_SET_REQUEST: /* 0x21: FT_VendorCmdSet (OUT, 8-bit wValue) */
-		if ((setup->bmRequestType & USB_REQUEST_DIR_MASK) == USB_REQUEST_DIR_OUT &&
-			setup->wValue == XLINK_VCMD_SET_REQ_BYTE &&
-			out_data != NULL && out_len >= 4U &&
-			out_data[0] == 0x5AU && out_data[1] == 0xA5U &&
-			out_data[2] == 0xB0U && out_data[3] == 0x07U) {
-			ftdi_request_bootloader_jump();
-			break;
-		}
-		return -1;
-#endif
 #if defined(FTDI_ENABLE_LEGACY_EP0_93_95) && (FTDI_ENABLE_LEGACY_EP0_93_95 == 1)
 	case SIO_DIAG_REQUEST:
 		{

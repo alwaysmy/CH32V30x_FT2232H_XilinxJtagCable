@@ -157,7 +157,9 @@ static inline void jtag_write_bulk4_fast(const uint8_t *src)
 /* D2XX 官方公开 API FT_ReadEE (0x90) / FT_WriteEE (0x91) EEPROM 超越界扩展通道开关：
  * 默认开启 (1)——经 A7_CH32V305 实机 + ftd2xx.dll v3.2.21.1 / ftdibus.sys v2.12.36.20 实测验证：
  *   - 真实 FT2232H/FT232H EEPROM 仅占 0x0000..0x007F (128 words)，ftdibus.sys 将 16-bit wIndex 原样透传；
- *   - 公开标准 API、全芯片型号/全平台通用、纯 EP0 控制传输，不切换/不打断 MPSSE/JTAG/UART 数据通路。 */
+ *   - 公开标准 API、全芯片型号/全平台通用、纯 EP0 控制传输，不切换/不打断 MPSSE/JTAG/UART 数据通路；
+ *   - 注：未文档化的 FT_VendorCmd* (0x20..0x23) 已被实测证实遭 ftdibus.sys 入口 bcdDevice 白名单
+ *     (0x14000bce2) 拦截 FT2232H(0x0700)/FT232H(0x0900) 返回 FT_IO_ERROR(4)，故不予保留。 */
 #ifndef FTDI_ENABLE_EEPROM_EXT_CMD
 #define FTDI_ENABLE_EEPROM_EXT_CMD    1
 #endif
@@ -168,25 +170,6 @@ static inline void jtag_write_bulk4_fast(const uint8_t *src)
 #define XLINK_EE_JUMP_BL_VAL          0xB007U
 #define XLINK_EE_SYS_RESET_WORD       0x5AA4U /* FT_WriteEE(0x5AA4, 0x5253) -> 软复位 */
 #define XLINK_EE_SYS_RESET_VAL        0x5253U
-
-/* D2XX 未文档化 VendorCmd EP0 通道开关 (ftd2xx.dll: FT_VendorCmdGet/Set[Ex])：
- * 默认关闭 (0)——经实机测试 + ftdibus.sys v2.12.36.20 入口反汇编 (0x14000bce2..0x14000bd45) 证实：
- *   驱动在 IOCTL 入口硬编码校验 bcdDevice & 0xFF00 白名单 (0x1000/0x1400..0x1600/0x1800/0x1900/0x2100/0x2700)，
- *   对 FT2232H (0x0700) 与 FT232H (0x0900) 直接在内核返回 STATUS_UNSUCCESSFUL (FT_IO_ERROR=4)，不发 USB 包。 */
-#ifndef FTDI_ENABLE_VENDOR_CMD_20_23
-#define FTDI_ENABLE_VENDOR_CMD_20_23  0
-#endif
-
-#define SIO_VENDOR_CMD_GET_REQUEST    0x20 /* FT_VendorCmdGet   (IN)  */
-#define SIO_VENDOR_CMD_SET_REQUEST    0x21 /* FT_VendorCmdSet   (OUT) */
-#define SIO_VENDOR_CMD_GETEX_REQUEST  0x22 /* FT_VendorCmdGetEx (IN)  */
-#define SIO_VENDOR_CMD_SETEX_REQUEST  0x23 /* FT_VendorCmdSetEx (OUT) */
-
-/* XLink 免驱 EP0 管理子命令 (经 FT_VendorCmdGetEx 0x22 / FT_VendorCmdSet[Ex] 0x21/0x23 承载) */
-#define XLINK_VCMD_GET_INFO_WVAL      0x5A1FU /* FT_VendorCmdGetEx(h, 0x5A1F, buf, 16) -> 16B 版本帧 */
-#define XLINK_VCMD_JUMP_BL_WVAL       0x5AA5U /* FT_VendorCmdSetEx(h, 0x5AA5, {5A,A5,B0,07}, 4) -> 进 BL */
-#define XLINK_VCMD_SYS_RESET_WVAL     0x5AA4U /* FT_VendorCmdSetEx(h, 0x5AA4, {5A,A5,52,53}, 4) -> 软复位 */
-#define XLINK_VCMD_SET_REQ_BYTE       0xA5U   /* FT_VendorCmdSet(h, 0xA5, {5A,A5,B0,07}, 4) 兼容入口 */
 
 #define SIO_JUMP_BOOTLOADER_REQUEST   0x93 /* [已停用，受 FTDI_ENABLE_LEGACY_EP0_93_95 控制] */
 #define SIO_JUMP_BOOTLOADER_MAGIC     0x5AA5 /* 安全验证值 */

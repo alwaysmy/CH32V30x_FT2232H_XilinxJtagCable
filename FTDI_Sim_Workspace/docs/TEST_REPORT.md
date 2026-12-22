@@ -741,7 +741,7 @@
   - **RAM 因果链 100% 闭环**：开机 `.data` 拷贝将 `0x0800A770~A77F` 的旧指令码原样写入 `jtag_in_ep` (`0x2000004C`) 与 `jtag_out_ep` (`0x20000054`)，导致 `tx_msg[1].cb (0x200005C4) == 0` 且 `rx_msg[2].cb (0x20000690) == 0`（而运行期赋值的 UART `tx_msg[3].cb = 0x6A1E`、`rx_msg[4].cb = 0x6DC0` 正常）；UDC `out_ep[2]` 已收满 6 B（`f0 5a a5 1f 00 87`）但因回调为 `NULL` 永远停在 `NAK`。
 - **实机踩坑与通道最终定型**：
   - 实机测试 `FT_VendorCmdGetEx`/`FT_VendorCmdSetEx` (`0x22`/`0x23`) 在 `FT2232H` (`19E80DA`) 上直接返回 `FT_IO_ERROR (4)`；反汇编 `ftdibus.sys v2.12.36.20` IOCTL 入口（`0x14000bce2..0x14000bd45`）证实驱动对 `bcdDevice & 0xFF00` 做硬编码白名单拦截，拒绝 `FT2232H (0x0700)` 与 `FT232H (0x0900)`。
-  - 随即改用官方公开标准 API `FT_ReadEE (0x90)` / `FT_WriteEE (0x91)` 超越界地址通道（`FTDI_ENABLE_EEPROM_EXT_CMD=1`，同步关闭 `FTDI_ENABLE_VENDOR_CMD_20_23=0`、`FTDI_ENABLE_LEGACY_EP0_93_95=0`、`FTDI_ENABLE_MPSSE_CUSTOM_F0=0`），并同步更新 `tools/XLinkStudio/Services/D2xxNative.cs`。
+  - 随即改用官方公开标准 API `FT_ReadEE (0x90)` / `FT_WriteEE (0x91)` 超越界地址通道（`FTDI_ENABLE_EEPROM_EXT_CMD=1`，同步关闭 `FTDI_ENABLE_LEGACY_EP0_93_95=0` 与 `FTDI_ENABLE_MPSSE_CUSTOM_F0=0`，彻底移除不可用的 `0x20`–`0x23` 死代码与宏），并同步更新 `tools/XLinkStudio/Services/D2xxNative.cs`。
 - **`A7_CH32V305`（`XL19E80D` / `19E80DA` / `COM17` + 板载 `xc7a35t`）8 项全链路实机回归结果**：
 
 | 测试项 | 验证内容 | 实测结果 |
@@ -754,3 +754,7 @@
 | 6. **尾页防呆回归（故意跳过 `VERIFY`）** | 对非 256 B 对齐镜像（`22,060 B`, `mod 256 = 44 B`）仅发 `ERASE->PROM->END` | **PASS**：`0.95 s` 刷完自动启动 App，`FT_ReadEE` 与 JTAG IDCODE `0x0362D093` 全部正常 |
 | 7. 标准全量 IAP 升级（含 `VERIFY`） | 再次 `FT_WriteEE` 进 BL -> `ERASE->PROM->VERIFY->END` | **PASS**：`1.02 s` 全量校验通过并启动 App，IDCODE `0x0362D093` 正常 |
 | 8. Xilinx Vivado `xsdb` / `hw_server` 兼容 | `xsdb` 连接并执行 `jtag targets` | **PASS**：正常识别 `Always TST 19E80DA` -> `xc7a35t (idcode 0362d093 irlen 6 fpga)` |
+
+- **`PMODMaster`（`CH32V307RCT6`, `XL1549C1W` / `1549C1A`）同步刷入与双板同在线验证**：
+  - 经 `WCH-Link #0` 刷入 `Bootloader V2.1.1` + `App/build`（`35,908 B`），`FT_ReadEE(0x5A00..0x5A07)` 实测返回 `acf00106000201016102331549c10155`（`App V1.6.0` / `BL V2.1.1` / `extra=2 WinUSB` / `uid=0x331549C1` / `HS=1`）；
+  - Vivado `xsdb` 双板同在线扫描同时识别 `1549C1A`（`arm_dap 4ba00477` + `xc7z020 23727093`）与 `19E80DA`（`xc7a35t 0362d093`）。

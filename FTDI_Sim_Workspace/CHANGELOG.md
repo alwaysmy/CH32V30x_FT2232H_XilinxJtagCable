@@ -2,6 +2,23 @@
 
 All notable changes to `FTDI_Sim_Workspace` (CH32V30x FT2232H/FT232H USB-JTAG, UART & CMSIS-DAP v2 Emulator) are documented in this file.
 
+## [v1.8.1] - 2026-12-22
+
+### Fixed & Hardened
+- **Bootloader V2.1.1 IAP 尾页漏写防呆修复** (`Bootloader/User/iap.h`, `Bootloader/User/iap.c`):
+  - 根因定位（`A7_CH32V305` WCH-Link 只读取证）：旧版 Bootloader 仅在首包 `CMD_IAP_VERIFY` 时刷出 `< 256 B` 残留尾页，`CMD_IAP_END` 直接清零 `CodeLen` 放行跳转，导致跳过 `VERIFY` 的非 256 B 对齐升级丢失镜像末尾 `.data` 初值段。
+  - 抽取统一 `iap_flush_pending_page()`，在 USB 与 UART 通道的 `CMD_IAP_VERIFY` 与 `CMD_IAP_END` 双入口强制补 `0xFF` 刷出残留尾页；失败或越界时保持 `BKP_UPGRADE_DIRTY` 并拒绝跳转。
+- **免驱 EP0 管理通道迁移至官方公开 `FT_ReadEE`/`FT_WriteEE` 超越界地址** (`App/User/usbd_ftdi/usbd_ftdi.h`, `usbd_ftdi.c`, `ftdi_mpsse.c`, `tools/XLinkStudio/Services/D2xxNative.cs`):
+  - 新增 `FTDI_ENABLE_EEPROM_EXT_CMD=1`：`FT_ReadEE(0x5A00..0x5A07)` 读 16 B 版本帧（`3.11 ms`，无需切入 MPSSE），`FT_WriteEE(0x5AA5, 0xB007)` 免驱跳 Bootloader，`FT_WriteEE(0x5AA4, 0x5253)` 软复位；同步更新 `XLinkStudio`（对旧固件自动回退 MPSSE `0xF0`）。
+  - 新增宏控关闭 `FTDI_ENABLE_LEGACY_EP0_93_95=0`（`0x93`/`0x95` 被 `ftdibus.sys` 内部占用）与 `FTDI_ENABLE_MPSSE_CUSTOM_F0=0`（严格遵循 FTDI AN_108 §3.1，`0xF0` 立即回 `0xFA 0xF0`）；移除实测被 `ftdibus.sys` `bcdDevice` 白名单拦截 FT2232H/FT232H 的 `0x20`–`0x23` 死代码。
+
+### Optimized
+- **MPSSE / `xsdb` 6 项微优化** (`App/User/usbd_ftdi/`, `App/User/dap/`):
+  - `PFIC->IRER/IENR` 轻量中断屏蔽、热路径内联 `jtag_write_fast()`/`jtag_write_bulk4_fast()`、主循环空闲快跳、`GPIOA->CFGLR` 单次写恢复、36 MHz 短包 2-in-flight 流水线与 `MPSSE_IDLE` 快路径条件合并；`PMODMaster` Vivado `xsdb` 30 MHz 4 KiB OCM 读提升至 **`264.8 KiB/s`**（+17.9%，较初期基线累计 +93.1%）。
+
+### Updated
+- 同步更新 `docs/DESIGN.md`（第 10 章 FTDI 驱动逆向、免驱通道决策与 IAP 尾页防呆）与 `docs/TEST_REPORT.md`（§21.6.3–§21.6.4，含 `A7_CH32V305` 与 `PMODMaster` 实机全链路验证）。
+
 ## [v1.8.0] - 2026-12-21
 
 ### Added & Verified
