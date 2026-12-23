@@ -170,7 +170,7 @@ static inline void jtag_write_bulk4_fast(const uint8_t *src)
 #define XLINK_EE_DIAG_WDG_FRAME_WORD  0x5A11U /* FT_ReadEE -> BKP_DR4: 最后冻结 FRAME_NO */
 #define XLINK_EE_DIAG_WDG_STAT_WORD   0x5A12U /* FT_ReadEE -> BKP_DR5: (SUSPEND<<8)|MIS_ST */
 #define XLINK_EE_DIAG_WDG_BUDGET_WORD 0x5A13U /* FT_ReadEE -> BKP_DR6: 跨复位连续自动恢复计数 */
-#define XLINK_EE_DIAG_SPI_TMO_WORD    0x5A14U /* FT_ReadEE -> JTAG SPI 短包超时计数(低16位) */
+#define XLINK_EE_DIAG_SPI_TMO_WORD    0x5A14U /* FT_ReadEE -> JTAG SPI 短包超时计数(饱和16位) */
 #define XLINK_EE_DIAG_CLEAR_WORD      0x5A1FU /* FT_WriteEE(0x5A1F, 0xC1EA) -> 清零 BKP_DR3..DR6 诊断记录 */
 #define XLINK_EE_DIAG_CLEAR_VAL       0xC1EAU
 #define XLINK_EE_JUMP_BL_WORD         0x5AA5U /* FT_WriteEE(0x5AA5, 0xB007) -> 进 Bootloader */

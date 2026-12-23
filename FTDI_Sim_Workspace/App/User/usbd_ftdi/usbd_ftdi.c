@@ -961,7 +961,7 @@ int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8
 		}else if(setup->wIndex == XLINK_EE_DIAG_WDG_BUDGET_WORD){
 			eeprom_buf = BKP_ReadBackupRegister(BKP_DR6);
 		}else if(setup->wIndex == XLINK_EE_DIAG_SPI_TMO_WORD){
-			eeprom_buf = (uint16_t)(g_jtag_spi_tmo_cnt & 0xFFFFU);
+			eeprom_buf = (g_jtag_spi_tmo_cnt > 0xFFFFU) ? 0xFFFFU : (uint16_t)g_jtag_spi_tmo_cnt;
 #endif
 		}else{
 			eeprom_buf = 0;

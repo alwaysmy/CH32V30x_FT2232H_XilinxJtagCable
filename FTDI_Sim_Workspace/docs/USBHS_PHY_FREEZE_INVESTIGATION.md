@@ -151,6 +151,12 @@ wlink -d 0 resume
 - **可覆盖**：已枚举并观测到活动帧后出现 `FRAME_NO` 停走且未进入 `SUSPEND`/`BUS_RESET` 的故障。
 - **不覆盖**：上电从未完成枚举、配置后首帧即冻结、`FRAME_NO` 正常但单个业务端点或 CherryUSB Core 死锁、主循环卡死（由 Bootloader 12.8 s `IWDG` 兜底）。
 
+### 7.4 边界、溢出与并发核对记录 [F]
+- **时间差与计数器防回绕**：`now = (uint32_t)time_ms` 全部采用无符号 32 位模减（跨 49.7 天回绕安全，RV32 单次加载低 32 位原子）；`g_usb_session_gen` 仅用 `!=` 比较；`BKP_DR3` 与 `0x5A14`（`g_jtag_spi_tmo_cnt`）均做 16 位饱和（上限 `0xFFFF`）；`BKP_DR6` 受 `XLINK_USBHS_WDG_MAX_BUDGET (2U)` 封顶；`s_freeze_cnt` 恒定在 `0..60`。
+- **ISR 竞态兜底**：若主循环读取 `now` 后、USBHS ISR 更新 `g_usb_event_ts_ms` 造成 1 ms 级倒挂，每次事件回调均递增 `g_usb_session_gen`，触发前的二次复核（`g_usb_session_gen != gen`）会立即拦截并重置 `s_freeze_cnt`。
+- **`FT_WriteEE(0x5A1F, 0xC1EA)` 异步清零窗口**：为避免在 EP0 ISR 中直接操作 `PWR`/`BKP` 写寄存器，清零动作延迟到主循环 `ftdi_usbhs_sof_wdg_poll()` 执行（排在 50 ms 采样节流之前，通常 < 1 ms 完成）；上位机清零后建议间隔 ≥ 20 ms 再回读 `0x5A10..0x5A14`（测试脚本留 100 ms）。
+- **SPI 其余短包路径取舍**：`ftdi_mpsse.c` 仅对屏蔽了 `USBHS_IRQn` 的 36 MHz 2-in-flight 短包流水线加入有界超时与异常恢复；`9~18 MHz` 与 `rx_buf == NULL` 两条分支不屏蔽 `USBHS_IRQn` 且属 JTAG 热路径，不额外引入逐字节超时开销，由 `IWDG` 兜底极端硬件异常。
+
 ---
 
 ## 8. 后续根因隔离与长期观测方案
