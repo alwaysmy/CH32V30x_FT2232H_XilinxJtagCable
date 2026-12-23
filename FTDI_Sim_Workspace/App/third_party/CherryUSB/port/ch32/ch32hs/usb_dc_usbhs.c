@@ -79,41 +79,60 @@ __WEAK void usb_dc_low_level_deinit(void)
 {
 }
 
+__WEAK void usb_dc_low_level_phy_off(void)
+{
+}
+
+__WEAK void usb_dc_low_level_irq_enable(void)
+{
+}
+
+/* 不可被 -Os 优化掉的短阻塞延时，用于 SIE 复位脉宽与 PHY PLL 稳定 */
+static void usbhs_busy_delay(uint32_t loops)
+{
+    volatile uint32_t n = loops;
+    while (n--) {
+        __asm volatile ("nop");
+    }
+}
+
 int usb_dc_init(uint8_t busid)
 {
-    uint32_t phy_delay;
+    (void)busid;
 
+    /* 先关中断，避免复位与初始化期间进入脏中断 */
+    usb_dc_low_level_deinit();
     usb_dc_low_level_init();
 
     /* WCH 参考初始化序列: 强位复位 USB 内核并等待 PHY 稳定,
-     * 缺少该序列会导致间歇性枚举失败 */
+     * 必须使用不可优化的延时，防止 -Os 消除复位脉宽导致间歇性枚举失败 */
+    USBHS_DEVICE->INT_EN = 0;
     USBHS_DEVICE->CONTROL = USBHS_ALL_CLR | USBHS_FORCE_RST;
-    phy_delay = 1000;
-    while (--phy_delay);
-    USBHS_DEVICE->CONTROL &= ~USBHS_FORCE_RST;
+    usbhs_busy_delay(1200U); /* ~25 us @144MHz (>10 us 规格下限) */
+    USBHS_DEVICE->CONTROL = 0;
 
     USBHS_DEVICE->HOST_CTRL = 0x00;
+    usbhs_busy_delay(600U);  /* ~12 us PHY 挂起脉冲，确保异常 PHY 彻底重启 */
     USBHS_DEVICE->HOST_CTRL = USBHS_PHY_SUSPENDM;
+    usbhs_busy_delay(25000U); /* ~500 us PHY/PLL 稳定窗口 */
 
-    phy_delay = 50000;
-    while (--phy_delay);
-
-    USBHS_DEVICE->CONTROL = 0;
 #if defined(CONFIG_USB_HS) && !defined(FTDI_FORCE_USB_FS)
     USBHS_DEVICE->CONTROL = USBHS_DMA_EN | USBHS_INT_BUSY_EN | USBHS_HIGH_SPEED;
 #else
     USBHS_DEVICE->CONTROL = USBHS_DMA_EN | USBHS_INT_BUSY_EN | USBHS_FULL_SPEED;
 #endif
 
-    USBHS_DEVICE->INT_FG = 0xff;
-    USBHS_DEVICE->INT_EN = 0;
-    USBHS_DEVICE->INT_EN = USBHS_SETUP_ACT_EN | USBHS_TRANSFER_EN | USBHS_DETECT_EN | USBHS_SUSPEND_EN;
-
+    USBHS_DEVICE->DEV_AD = 0;
     USBHS_DEVICE->ENDP_TYPE = 0x00;
     USBHS_DEVICE->BUF_MODE = 0x00;
     memset(&g_ch32_usbhs_udc, 0, sizeof(struct ch32_usbhs_udc));
     ch32_usbhs_ep0_prepare();
 
+    USBHS_DEVICE->INT_FG = 0xff;
+    USBHS_DEVICE->INT_EN = USBHS_SETUP_ACT_EN | USBHS_TRANSFER_EN | USBHS_DETECT_EN | USBHS_SUSPEND_EN;
+
+    /* 端点与中断标志就绪后再使能 PFIC IRQ，最后拉高 D+ 上拉接入总线 */
+    usb_dc_low_level_irq_enable();
     USBHS_DEVICE->CONTROL |= USBHS_DEV_PU_EN;
 
     return 0;
@@ -121,6 +140,17 @@ int usb_dc_init(uint8_t busid)
 
 int usb_dc_deinit(uint8_t busid)
 {
+    (void)busid;
+
+    usb_dc_low_level_deinit();
+    USBHS_DEVICE->INT_EN = 0;
+    USBHS_DEVICE->CONTROL = USBHS_ALL_CLR | USBHS_FORCE_RST;
+    USBHS_DEVICE->HOST_CTRL = 0x00;
+    USBHS_DEVICE->DEV_AD = 0;
+    USBHS_DEVICE->INT_FG = 0xff;
+    memset(&g_ch32_usbhs_udc, 0, sizeof(struct ch32_usbhs_udc));
+    usb_dc_low_level_phy_off();
+
     return 0;
 }
 
@@ -383,7 +413,9 @@ void USBD_IRQHandler(uint8_t busid)
         ep_idx = int_st & MASK_UIS_ENDP;
         token = ((int_st & MASK_UIS_TOKEN) >> 4) & 0x03;
 
-        if (token == PID_IN) {
+        if (ep_idx >= USB_NUM_BIDIR_ENDPOINTS) {
+            USBHS_DEVICE->INT_FG = USBHS_TRANSFER_FLAG;
+        } else if (token == PID_IN) {
             USB_SET_TX_CTRL(ep_idx, (USB_GET_TX_CTRL(ep_idx) & ~(USBHS_EP_T_RES_MASK | USBHS_EP_T_TOG_MASK)) | USBHS_EP_T_RES_NAK | USBHS_EP_T_TOG_0);
             if (ep_idx == 0x00) {
                 if (g_ch32_usbhs_udc.in_ep[ep_idx].xfer_len >= g_ch32_usbhs_udc.in_ep[ep_idx].ep_mps) {

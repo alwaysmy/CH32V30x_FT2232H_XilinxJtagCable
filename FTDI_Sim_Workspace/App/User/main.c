@@ -240,6 +240,10 @@ int main(void)
         // FT2232H Channel B (USART2 DMA) 无中断竞争轮询
         cdc_uart_poll(0);
 #endif
+        // 主循环顶层 USBHS SOF 看门狗（防 PHY/SIE 偶发停帧假死，绝不放进嵌套 soft_timer_task）
+        extern void ftdi_usbhs_sof_wdg_poll(void);
+        ftdi_usbhs_sof_wdg_poll();
+
         // 延迟执行 EP0 / MPSSE 触发的系统复位 / 跳转 Bootloader（确保 USB ACK 正常发完）
         extern void ftdi_poll_pending_reset(void);
         ftdi_poll_pending_reset();

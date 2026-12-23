@@ -240,3 +240,13 @@ CH32V307 默认主频 144 MHz 且 `SetSysClockTo144_HSE()` 将 APB1 (PCLK1) 配�
 - **故障根因**：2026-12-22 在 `A7_CH32V305`（`XL19E80D`）通过 WCH-Link 只读 attach 确认，Flash 恰好在最后一个 256 B 页边界 `0x0800A700` 断层，整页残留旧固件机器码。由于链接脚本将 `.data` 初值段（132 B，`0x0800A724~A7A8`）排布在镜像最末尾，开机 `.data` 拷贝把旧指令码拷入了 `jtag_in_ep` / `jtag_out_ep`，导致 CherryUSB EP1 IN / EP2 OUT 回调指针均为 `NULL`（而运行期赋值的 UART 通道仍正常）。
 - **结构性缺陷**：旧版 `Bootloader/User/iap.c`（承袭 WCH 例程）仅在首次收到 `CMD_IAP_VERIFY` 时才把 `Fast_Program_Buf[0..CodeLen-1]` 中不足 256 B 的尾页补 `0xFF` 刷入 Flash，而 `CMD_IAP_END` 分支直接清零 `CodeLen = 0` 并放行跳转。一旦任何上位机脚本跳过 `CMD_IAP_VERIFY` 直接发 `CMD_IAP_END`，最后 `1~255 B` 会静默丢失。
 - **V2.1.1 防呆修复**：抽取公共 `iap_flush_pending_page()`，在 `CMD_IAP_VERIFY` 首次进入与 `CMD_IAP_END` 入口**双保险强制刷出残留尾页**（USB 与 UART IAP 同步修复）；若尾页刷写越界或失败，`CMD_IAP_END` 返回 `ERR_ERROR`、保持 `BKP_UPGRADE_DIRTY` 并拒绝跳转 App。
+
+### 10.4 CH32V30x USBHS 驱动根因修复与 SOF 看门狗自愈机制（2026-12-23）
+针对 CH32V307 偶发“CPU 主循环正常但 USBHS PHY/SIE 硬件锁死（`FRAME_NO` 停走、`MIS_ST=0x21`、`SUSPEND=0x00`、0 中断）”的硬件边界缺陷，同时落实底层的 P0 驱动缺陷修复与上层的 P1 SOF 看门狗自愈：
+1. **P0 底层驱动与临界区修复**（`usb_dc_usbhs.c`、`usb_ch32_usbhs_reg.h`、`cherryusb_port.c`、`ftdi_mpsse.c`）：
+   - 新增不可被 `-Os` 消除的 `usbhs_busy_delay()`（`volatile` 计数 + `nop`），恢复 `USBHS_FORCE_RST`（~25 µs）、PHY 挂起脉冲（~12 µs）与 PHY/PLL 稳定窗口（~500 µs），并在 `usb_dc_low_level_init()` 中增加 200 µs PLL 锁定等待。
+   - 修正初始化中断时序：将 `NVIC_EnableIRQ(USBHS_IRQn)` 拆出至 `usb_dc_low_level_irq_enable()`，严格在清零 `INT_FG`、就绪 EP0 之后且拉高 `USBHS_DEV_PU_EN` 之前开启中断；实现完整的 `usb_dc_deinit()`（关中断、断 D+、置 `FORCE_RST`、关 USBHS PHY PLL 与时钟）。
+   - 修正 `USBHS_LINESTATE_MASK` 位掩码为 `(3 << 4)`，在 `USBD_IRQHandler()` 中增加 `ep_idx >= USB_NUM_BIDIR_ENDPOINTS` 越界防护，并为 `ftdi_mpsse.c` 关 USB 中断的 36 MHz 短包快路径补齐有界超时（`2000` 次）。
+2. **P1 顶层 USBHS SOF 看门狗（`ftdi_usbhs_sof_wdg_poll()` in `usbd_ftdi.c`，仅在 `main()` 顶层轮询）**：
+   - **判定与防误触发**：每 `50 ms` 采样 `USBHSD->FRAME_NO`，仅在 `g_usb_configured == 1`、`!g_usb_suspended`、`DEV_AD != 0`、`pending_reset_mode == 0`、`!(MIS_ST & (SUSPEND | BUS_RESET))`、脱离事件 250 ms 宽限期且已观测到至少一次 `FRAME_NO` 推进（`s_seen_active == 1`）后武装；连续 `60` 次（`3.0 s`，避开 2.048 s 帧号回绕）无变化并二次复核通过后触发。
+   - **自愈动作与跨复位取证**：将累计触发次数、冻结 `FRAME_NO` 及 `(SUSPEND << 8) | MIS_ST` 写入备份寄存器 `BKP_DR3 / BKP_DR4 / BKP_DR5`（不与 Bootloader 的 `BKP_DR1/DR2` 冲突），随后调用 `usb_dc_deinit(0)` 保持 `60 ms` 物理断开并执行 `NVIC_SystemReset()`（实机故障注入证实 CH32V307 缺少 USBHS AHB 复位位，仅靠软 `FORCE_RST` 无法解除 PHY 锁死，必须全芯片复位恢复）。可通过 `-DUSBHS_SOF_WDG_ENABLE=0` 关闭。

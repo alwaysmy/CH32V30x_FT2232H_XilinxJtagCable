@@ -758,3 +758,27 @@
 - **`PMODMaster`（`CH32V307RCT6`, `XL1549C1W` / `1549C1A`）同步刷入与双板同在线验证**：
   - 经 `WCH-Link #0` 刷入 `Bootloader V2.1.1` + `App/build`（`35,908 B`），`FT_ReadEE(0x5A00..0x5A07)` 实测返回 `acf00106000201016102331549c10155`（`App V1.6.0` / `BL V2.1.1` / `extra=2 WinUSB` / `uid=0x331549C1` / `HS=1`）；
   - Vivado `xsdb` 双板同在线扫描同时识别 `1549C1A`（`arm_dap 4ba00477` + `xc7z020 23727093`）与 `19E80DA`（`xc7a35t 0362d093`）。
+
+
+#### 21.6.5 SWD 硬件复位引脚（`PB12 -> nRST`）实机验证（2026-12-22）
+- **测试平台**：`PMODMaster`（`CH32V307RCT6`, `XL1549C1W` / `1549C1A`）通过 `PB12`（开漏 `SWD_nRST`）+ `PB13`（`SWCLK`）+ `PB14/PB15`（`SWDIO`）连接 `GD32F350G8`（`GD71CCCBW`）的 `NRST/SWCLK/SWDIO`，通过读取目标芯片 `RCU_RSTSCK`（`0x40021024`，bit 26 `EPRSTF = 0x04000000` 为外部引脚硬件复位标志，写 bit 24 `RSTFC = 0x01000000` 清除）区分真硬件引脚复位与软件复位：
+  - **OpenOCD 0.12.0**（`reset_config srst_only srst_nogate connect_assert_srst`，`4 MHz`）：
+    - 线态自检 `SWCLK/TCK = 1 SWDIO/TMS = 1 TDI = 0 TDO = 0 nTRST = 0 nRESET = 1`，`Connecting under reset` 识别 `SWD DPIDR 0x2ba01477`（Cortex-M4 r0p1）并成功停核（`pc: 0x080001ec, msp: 0x20000f10`）。
+    - `AFTER_CONNECT_RESET: 0x04000000` → 写 `RSTFC` 清标志 `AFTER_CLEAR_FLAGS: 0x00000000` → 执行纯硬件 `reset halt` → `AFTER_HW_SRST: 0x04000000`（`EPRSTF=1, SWRSTF=0`，**PASS**）。
+  - **pyOCD**（`unique_id='XL1549C1W'`, `connect_mode='under-reset'`, `frequency=4000000`）：
+    - `1_UNDER_RESET_RSTSCK: 0x4000003` → `2_AFTER_CLEAR_RSTSCK: 0x2` → `Target.ResetType.HARDWARE` 后 `3_AFTER_HW_RST_RSTSCK: 0x4000000`（**PASS**）。
+    - `DAP_SWJ_Pins` 独立开漏拉低/释放回读：`4_PIN_ASSERT_READBACK: asserted_lo=True released_hi=True`（**PASS**）。
+
+
+#### 21.6.6 CH32V307 USBHS PHY/SIE 偶发锁死根因修复与 SOF 看门狗实机故障注入自愈验证（2026-12-23）
+- **现场取证结论（`XL1549C1W` 连续两天两次偶发假死）**：
+  - WCH-Link 无复位 attach 证实 CPU、PFIC（`USBHS IRQ 85`）、RCC 时钟、主循环（`soft_timer_task` ↔ `dap_transport_poll`）及 CherryUSB 端点 DMA 均正常；锁死点位于 USBHS PHY/SIE 硬件层：`USBHS->FRAME_NO` 停死（如 `0xC36C`），`SUSPEND = 0x00`（SE0），`MIS_ST = 0x21`（非 Suspend 非 Bus Reset），`INT_FG = 0x00`，期间 0 次 USBHS 中断。
+  - 反汇编同时暴露 CherryUSB CH32HS 移植层 P0 隐患：`usb_dc_init()` 中非 `volatile` 的 `phy_delay` 延时循环被 `GCC -Os` 完全优化消除，`USBHS_FORCE_RST` 复位脉宽与 PHY 稳定等待窗口均为 0；且 `USBHS_IRQn` 在端点与 `INT_FG` 就绪前即开启、`usb_dc_deinit()` 为空壳、`USBHS_LINESTATE_MASK` 误定义为 `(2 << 4)`、`USBD_IRQHandler()` 缺少 `ep_idx` 越界防护。
+- **关键实机硬件发现（`USBHS_FORCE_RST` vs `NVIC_SystemReset`）**：
+  - 实测发现 `wlink -d 0 --no-detach dump 0x40023400 16` + `resume` 可稳定复现与现场完全一致的 USBHS PHY/SIE 锁死（`FRAME_NO` 冻结、`MIS_ST = 0x21`）。
+  - 利用该故障注入手段实测证实：**CH32V307 的 `RCC->AHBRSTR` 寄存器无 `USBHS` 复位位**（仅支持 `USBFS`/`ETH_MAC`），PHY/SIE 锁死后仅执行 `usb_dc_deinit()`（含 `FORCE_RST` + `HOST_CTRL=0` + `RCC_USBHSPHYPLLALIVEcmd(DISABLE)`）再 `usb_dc_init()` 仍无法解除锁死（`HOST_CTRL` 停在 `0x10` 缺 bit 6 `0x40`，`DEV_AD = 0`，无法重枚举）；唯有断开 D+ 60 ms 后执行全芯片 **`NVIC_SystemReset()`** 才能彻底复位 USBHS PHY 域并在 2 秒内重新枚举恢复。
+- **P0 + P1 加固与实机闭环验证结果**：
+  - **四目标零警告构建**：`App/build`（`text=36624`）、`App/build_a7`（`text=22816`）、`App/build_fs`（`text=36620`）、`App/build_ft232h`（`text=19448`）全部 0 警告 0 错误；反汇编确认 `<usbhs_busy_delay>`（`1200`/`600`/`25000`）完整保留。
+  - **空闲抗误触发**：`XL1549C1W`（`1549C1A`）刷入新固件后连续空闲 6–12 s 零误触发，`XLinkStudio --info` 正常（`APP=V1.6.0 BL=V2.1.1 USB=HS EXTRA=WinUSB (MI_02)`）。
+  - **实机故障注入自愈闭环**：向运行中的 `1549C1A` 注入真实 USBHS 冻结（`FRAME_NO` 锁死于 `0x2200`）后不触碰 USB 线缆与调试器，等待 6 s 内看门狗自动完成 3.0 s 冻结判定 → 写跨复位取证寄存器 `BKP_DR3/4/5`（实读 `0x40006C0C`: `DR3=0x0001` 次数, `DR4=0x2200` 冻结帧号, `DR5=0x0021` `SUSPEND|MIS_ST`）→ 断开 D+ 60 ms → `NVIC_SystemReset()` → Windows 自动重枚举 `1549C1A`（`USB=HS`）；自愈后立即执行 OpenOCD SWD `nRST` 回归（`AFTER_CONNECT_RESET: 0x04000000`, `AFTER_HW_SRST: 0x04000000`）**全通**。
+  - **双板同步升级**：`A7_CH32V305`（`19E80DA`）同步经免驱 `XLinkStudio --flash` 升级 `App/build_a7`（`22,948 B`），校验与 `USB=HS` 枚举全通。

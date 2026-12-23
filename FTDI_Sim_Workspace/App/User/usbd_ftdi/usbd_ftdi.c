@@ -1209,12 +1209,129 @@ void ftdi_poll_extra_intf(void)
 #endif
 }
 
+/* USBHS SOF 链路状态跟踪与看门狗取证快照（仅在 main() 顶层轮询，不进嵌套 soft_timer_task） */
+static volatile uint8_t  g_usb_configured = 0U;
+static volatile uint8_t  g_usb_suspended  = 0U;
+static volatile u64      g_usb_event_ts   = 0U;
+
+volatile uint32_t g_usbhs_wdg_recoveries   = 0U;
+volatile uint16_t g_usbhs_wdg_last_frame   = 0U;
+volatile uint8_t  g_usbhs_wdg_last_mis_st  = 0U;
+volatile uint8_t  g_usbhs_wdg_last_suspend = 0U;
+
+#ifndef USBHS_SOF_WDG_ENABLE
+#define USBHS_SOF_WDG_ENABLE 1
+#endif
+#define XLINK_USBHS_MIS_SUSPEND   0x04U
+#define XLINK_USBHS_MIS_BUS_RESET 0x08U
+
+void ftdi_usbhs_sof_wdg_poll(void)
+{
+#if defined(USBHS_SOF_WDG_ENABLE) && (USBHS_SOF_WDG_ENABLE == 1)
+	static u64      s_sample_ts    = 0U;
+	static uint16_t s_last_frame   = 0U;
+	static uint16_t s_freeze_cnt   = 0U;
+	static uint8_t  s_seen_active  = 0U;
+	static u64      s_win_start_ms = 0U;
+	static uint8_t  s_win_hits     = 0U;
+
+	u64 now = time_ms;
+	if ((now - s_sample_ts) < 50U) {
+		return;
+	}
+	s_sample_ts = now;
+
+	uint8_t dev_ad = USBHSD->DEV_AD & 0x7FU;
+	uint8_t mis_st = USBHSD->MIS_ST;
+
+	/* 未枚举、已挂起、总线复位、IAP/复位中、或事件宽限期（250 ms）内一律解除武装 */
+	if (!g_usb_configured || g_usb_suspended || pending_reset_mode != 0U ||
+	    dev_ad == 0U ||
+	    (mis_st & (XLINK_USBHS_MIS_SUSPEND | XLINK_USBHS_MIS_BUS_RESET)) != 0U ||
+	    (now - g_usb_event_ts) < 250U) {
+		s_freeze_cnt = 0U;
+		if (!g_usb_configured || dev_ad == 0U) {
+			s_seen_active = 0U;
+		}
+		s_last_frame = USBHSD->FRAME_NO;
+		return;
+	}
+
+	uint16_t frame_no = USBHSD->FRAME_NO;
+	if (!s_seen_active) {
+		if (frame_no != s_last_frame) {
+			s_seen_active = 1U;
+			s_last_frame = frame_no;
+		}
+		s_freeze_cnt = 0U;
+		return;
+	}
+
+	if (frame_no != s_last_frame) {
+		s_last_frame = frame_no;
+		s_freeze_cnt = 0U;
+		return;
+	}
+
+	/* 50 ms × 60 = 连续 3.0 s FRAME_NO 纹丝不动（避开 2.048 s 帧号回绕） */
+	if (++s_freeze_cnt < 60U) {
+		return;
+	}
+
+	/* 触发前二次复核，防窗口末尾刚好进入 Suspend / Bus Reset */
+	mis_st = USBHSD->MIS_ST;
+	if (!g_usb_configured || g_usb_suspended || pending_reset_mode != 0U ||
+	    (mis_st & (XLINK_USBHS_MIS_SUSPEND | XLINK_USBHS_MIS_BUS_RESET)) != 0U) {
+		s_freeze_cnt = 0U;
+		return;
+	}
+
+	/* 60 s 滑窗限频：最多允许 2 次自动重枚举，防止拔线外供电或持续异常引起重连风暴 */
+	if (s_win_hits == 0U || (now - s_win_start_ms) >= 60000U) {
+		s_win_start_ms = now;
+		s_win_hits = 0U;
+	}
+	if (s_win_hits >= 2U) {
+		s_freeze_cnt = 0U;
+		return;
+	}
+	s_win_hits++;
+
+	/* 保存取证快照（RAM + 跨复位持久化的 BKP_DR3/4/5） */
+	uint8_t sus_reg = USBHSD->SUSPEND;
+	g_usbhs_wdg_recoveries++;
+	g_usbhs_wdg_last_frame   = frame_no;
+	g_usbhs_wdg_last_mis_st  = mis_st;
+	g_usbhs_wdg_last_suspend = sus_reg;
+
+	RCC_APB1PeriphClockCmd(RCC_APB1Periph_PWR | RCC_APB1Periph_BKP, ENABLE);
+	PWR_BackupAccessCmd(ENABLE);
+	uint16_t bkp_cnt = BKP_ReadBackupRegister(BKP_DR3);
+	BKP_WriteBackupRegister(BKP_DR3, (uint16_t)(bkp_cnt + 1U));
+	BKP_WriteBackupRegister(BKP_DR4, frame_no);
+	BKP_WriteBackupRegister(BKP_DR5, (uint16_t)(((uint16_t)sus_reg << 8) | mis_st));
+
+	/* 实测证实 CH32V307 无 USBHS AHB 硬件复位位，PHY/SIE 锁死后仅靠 FORCE_RST +
+	 * usb_dc_init() 无法解除（HOST_CTRL 停在 0x10 无法重枚举），必须断开 D+ 60 ms 后
+	 * 执行全芯片软复位（NVIC_SystemReset）以彻底复位 USBHS PHY 域 */
+	led_set_configured(0);
+	usb_dc_deinit(0);
+	IWDG_ReloadCounter();
+	Delay_Ms(60);
+	IWDG_ReloadCounter();
+	NVIC_SystemReset();
+#endif
+}
+
 static void usbd_event_handler(uint8_t busid, uint8_t event)
 {
 	switch (event) {
 		case USBD_EVENT_ERROR: /** USB error reported by the controller */
 			break; 
 		case USBD_EVENT_RESET: /** USB reset */
+			g_usb_configured = 0U;
+			g_usb_suspended  = 0U;
+			g_usb_event_ts   = time_ms;
 			led_set_configured(0);
 			g_usb_mps = USB_PACKET_SIZE;
 			jtag_init();
@@ -1239,18 +1356,26 @@ static void usbd_event_handler(uint8_t busid, uint8_t event)
 			USB_LOG_INFO("USBD Event: CONNECTED\n");
 			break;
 		case USBD_EVENT_DISCONNECTED:
+			g_usb_configured = 0U;
+			g_usb_suspended  = 0U;
 			led_set_configured(0);
 			USB_LOG_INFO("USBD Event: DISCONNECTED\n");
 			break;
 		case USBD_EVENT_SUSPEND: /** USB connection suspended by the HOST */
+			g_usb_suspended = 1U;
 			led_set_configured(0);
 			USB_LOG_INFO("USBD Event: SUSPEND\n");
 			break;
 		case USBD_EVENT_RESUME: /** USB connection resumed by the HOST */
+			g_usb_suspended = 0U;
+			g_usb_event_ts  = time_ms;
 			led_set_configured(1);
 			USB_LOG_INFO("USBD Event: RESUME\n");
 			break;
 		case USBD_EVENT_CONFIGURED: /** USB configuration done */
+			g_usb_configured = 1U;
+			g_usb_suspended  = 0U;
+			g_usb_event_ts   = time_ms;
 			led_set_configured(1);
 			g_usb_mps = (usbd_get_port_speed(busid) == USB_SPEED_HIGH)
 			            ? USB_HS_PACKET_SIZE : USB_FS_PACKET_SIZE;

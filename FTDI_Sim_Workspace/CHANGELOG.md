@@ -2,6 +2,19 @@
 
 All notable changes to `FTDI_Sim_Workspace` (CH32V30x FT2232H/FT232H USB-JTAG, UART & CMSIS-DAP v2 Emulator) are documented in this file.
 
+## [v1.8.2] - 2026-12-23
+
+### Fixed & Hardened
+- **CH32V30x USBHS 驱动 P0 缺陷修复** (`App/third_party/CherryUSB/port/ch32/ch32hs/usb_dc_usbhs.c`, `usb_ch32_usbhs_reg.h`, `App/User/usbd_ftdi/cherryusb_port.c`, `ftdi_mpsse.c`):
+  - 修复 `usb_dc_init()` 中 `phy_delay` 延时循环被 `GCC -Os` 优化消除的问题，改为不可优化的 `usbhs_busy_delay()`（~25 µs 复位脉宽 + ~12 µs PHY 挂起脉冲 + ~500 µs 稳定窗口）并在 `usb_dc_low_level_init()` 补足 200 µs PLL 锁定等待。
+  - 修复 `USBHS_IRQn` 过早使能时序（拆出 `usb_dc_low_level_irq_enable()`），补齐真正断开物理总线的 `usb_dc_deinit()` + `usb_dc_low_level_phy_off()`，修正 `USBHS_LINESTATE_MASK (3 << 4)` 掩码与 `USBD_IRQHandler()` 端点越界检查，为 `ftdi_mpsse.c` 关 USB 中断短包轮询补齐有界超时。
+- **USBHS SOF 看门狗自愈与实机故障注入验证** (`App/User/usbd_ftdi/usbd_ftdi.c`, `App/User/main.c`):
+  - 在 `main()` 顶层新增 `ftdi_usbhs_sof_wdg_poll()`（50 ms 采样 × 60 = 3.0 s 连续冻结判定，带 Suspend/Bus Reset/未枚举/IAP/250 ms 宽限期防误触发护栏），触发时将取证快照写入跨复位备份寄存器 `BKP_DR3/4/5`，断开 D+ 60 ms 后执行 `NVIC_SystemReset()` 彻底复位 USBHS PHY 域；在 `XL1549C1W` 上经真实故障注入实测 100% 自动重枚举恢复。
+
+### Verified
+- **SWD 硬件复位引脚 (`PB12 -> nRST`) 实机验证**：`XL1549C1W` 连 `GD32F350G8`，经 OpenOCD 0.12.0 与 pyOCD 读取 `RCU_RSTSCK`（`0x04000000`, `EPRSTF=1`）确认 `connect_assert_srst`、纯硬件 `SRST` 与 `DAP_SWJ_Pins` 开漏回读全通。
+- 同步完成四目标零警告构建、`PMODMaster` (`1549C1A`) 与 `A7_CH32V305` (`19E80DA`) 双板实机升级，以及 `docs/TEST_REPORT.md` / `docs/DESIGN.md` 更新。
+
 ## [v1.8.1] - 2026-12-22
 
 ### Fixed & Hardened

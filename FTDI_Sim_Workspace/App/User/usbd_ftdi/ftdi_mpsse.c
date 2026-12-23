@@ -645,18 +645,23 @@ static void spi1_dma_burst(const uint8_t *tx_buf, uint8_t *rx_buf, uint16_t len,
 	if (len <= 16U && spi1_prescaler <= SPI_BaudRatePrescaler_16) {
 		if (rx_buf != NULL) {
 			if (len >= 2U && len <= 8U && spi1_prescaler <= SPI_BaudRatePrescaler_4) {
-				/* 36 MHz 短包 2 帧在途背靠背流水线（4B 仅 ~0.89 us），直接写 PFIC 屏蔽 USBHS 防 RX OVR */
+				/* 36 MHz 短包 2 帧在途背靠背流水线（4B 仅 ~0.89 us），直接写 PFIC 屏蔽 USBHS 防 RX OVR；加有界超时防异常锁死 */
+				uint32_t tmo;
 				usbhs_irq_mask_fast();
 				JTAG_HWSPI->DATAR = tx_buf ? tx_buf[0] : spi_dummy_tx;
-				while ((JTAG_HWSPI->STATR & SPI_I2S_FLAG_TXE) == 0U) { }
+				tmo = 2000U;
+				while (((JTAG_HWSPI->STATR & SPI_I2S_FLAG_TXE) == 0U) && --tmo) { }
 				for (uint16_t i = 1; i < len; i++) {
 					JTAG_HWSPI->DATAR = tx_buf ? tx_buf[i] : spi_dummy_tx;
-					while ((JTAG_HWSPI->STATR & SPI_I2S_FLAG_RXNE) == 0U) { }
+					tmo = 2000U;
+					while (((JTAG_HWSPI->STATR & SPI_I2S_FLAG_RXNE) == 0U) && --tmo) { }
 					rx_buf[i - 1] = (uint8_t)JTAG_HWSPI->DATAR;
 				}
-				while ((JTAG_HWSPI->STATR & SPI_I2S_FLAG_RXNE) == 0U) { }
+				tmo = 2000U;
+				while (((JTAG_HWSPI->STATR & SPI_I2S_FLAG_RXNE) == 0U) && --tmo) { }
 				rx_buf[len - 1] = (uint8_t)JTAG_HWSPI->DATAR;
-				while ((JTAG_HWSPI->STATR & SPI_I2S_FLAG_BSY) != 0U) { }
+				tmo = 2000U;
+				while (((JTAG_HWSPI->STATR & SPI_I2S_FLAG_BSY) != 0U) && --tmo) { }
 				usbhs_irq_unmask_fast();
 			} else {
 				for (uint16_t i = 0; i < len; i++) {

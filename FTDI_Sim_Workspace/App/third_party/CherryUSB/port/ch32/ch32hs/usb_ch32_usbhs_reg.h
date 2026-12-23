@@ -256,7 +256,7 @@ typedef struct __attribute__((packed)) {
 // USB SUSPEND
 #define USBHS_SUSPEND_OFFSET    0x06
 #define USBHS_DEV_REMOTE_WAKEUP (1 << 2)
-#define USBHS_LINESTATE_MASK    (2 << 4) /* Read Only */
+#define USBHS_LINESTATE_MASK    (3 << 4) /* Read Only */
 
 // RESERVED0
 
