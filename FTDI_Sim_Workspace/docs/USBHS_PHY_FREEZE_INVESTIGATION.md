@@ -125,17 +125,27 @@ wlink -d 0 resume
 - **P1 顶层 SOF 看门狗**（`ftdi_usbhs_sof_wdg_poll()` in `usbd_ftdi.c`，仅在 `main()` 顶层轮询）：
   - 采样间隔不小于 `50 ms`，连续 `60` 次（正常调度下名义约 `3.0 s`）`FRAME_NO` 不变触发；触发前写 `BKP_DR3`（累计次数）、`BKP_DR4`（冻结帧号）、`BKP_DR5`（`(SUSPEND << 8) | MIS_ST`），随后 `usb_dc_deinit(0)` + 喂 IWDG + 名义 `60 ms` 等待 + `NVIC_SystemReset()`。
 
-### 7.2 `GPT-6.3 Astra (low)` 审查发现的待改进项（二期加固队列）
+### 7.2 `GPT-6.3 Astra (low)` 审查发现的二期加固项与实机闭环结果 [F]
 
-| 编号 | 级别 | 位置 | 问题描述 | 建议修复方案 |
+以下 P1/P2 项均已全部合入固件，并在 `PMODMaster`（`1549C1A`）与 `A7_CH32V305`（`19E80DA`）上完成四目标零警告构建与实机闭环验证：
+
+| 编号 | 级别 | 位置 | 问题描述 | 已落地修复与实机验证 |
 |---|---|---|---|---|
-| **W01** | **P1** | `usbd_ftdi.c` | `static s_win_hits / s_win_start_ms` 位于普通 RAM，每次 `NVIC_SystemReset()` 后归零，原定“60 s 最多恢复 2 次”的防重连风暴限频**实际失效** [D]。 | 改用 `BKP_DR6` 存储跨复位**连续自动恢复计数**（达 2 次停止自动复位），在 USB 已配置且帧号持续正常推进满 60 s 后清零 `BKP_DR6`。 |
-| **W02** | **P1** | `ftdi_mpsse.c` | 36 MHz 短包关中断快路径的 `tmo = 2000U` 超时退出后仍继续读 `DATAR` 并向下游返回，存在静默返回脏数据的风险 [F]。 | 任一等待超时立即中止当前 burst、经统一出口恢复 `USBHS_IRQn`、清理 SPI 状态并向上层报告/记录错误。 |
-| **W03** | **P1** | `usbd_ftdi.c` | 触发复位前的二次复核未重读 `DEV_AD`、`FRAME_NO` 及事件时间，存在与 `USBHS_IRQHandler` 竞态窗口 [F]。 | 引入单调递增的 USB 会话代次 `g_usb_session_gen`，在最终复位前核对代次、地址与帧号均未变化。 |
-| **W05** | **P2** | `usbd_ftdi.c` | `s_seen_active` 在 Suspend/Resume 或极快重枚举间可能残留跨会话状态 [F]。 | 每次 `RESET` / `CONFIGURED` / `RESUME` 推进会话代次并要求新会话重新观测帧号推进。 |
-| **W06** | **P2** | `usbd_ftdi.c` | `CherryUSB` `SET_CONFIGURATION(0)` 会清零 `g_usbd_core[0].configuration` 但不触发回调，导致 `g_usb_configured` 残留为 `1` [F]。 | 直接查询 CherryUSB Core 配置状态或补充取消配置事件同步。 |
-| **W07** | **P2** | `usbd_ftdi.c` | RV32 上 `volatile u64 g_usb_event_ts` / `time_ms` 在 ISR 与主循环间非原子读写 [F]。 | 看门狗内部统一使用 32 位 `uint32_t` 毫秒时间戳及无符号差值。 |
-| **W08** | **P2** | `usbd_ftdi.c` | `BKP_DR3` 先写计数后写快照，缺有效标记与饱和计数；且需在测试记录中区分单次/累计测试（`DR3=1` 为清零/刷机后首轮注入回读）。 | 先写 `DR4/DR5` 再写饱和递增的 `DR3` 与校验标记。 |
+| **W01** | **P1** | `usbd_ftdi.c` | `static s_win_hits / s_win_start_ms` 位于普通 RAM，每次 `NVIC_SystemReset()` 后归零，防重连风暴限频失效 [D]。 | **已修复**：改用 `BKP_DR6` 存储跨复位连续自动恢复计数（上限 `2` 次），连续健康收帧满 `60 s` 自动清零 `BKP_DR6`（保留累计 `BKP_DR3`）。 |
+| **W02** | **P1** | `ftdi_mpsse.c` | 36 MHz 短包关中断快路径的 `tmo = 2000U` 超时后仍继续读 `DATAR`，存在静默吐脏数据风险 [F]。 | **已修复**：任一等待超时经统一出口恢复 `usbhs_irq_unmask_fast()`、清 `SPE`/排空 `DATAR`/`STATR`、递增 `g_jtag_spi_tmo_cnt` 并填充 `0xFF` 显式报错。 |
+| **W03** | **P1** | `usbd_ftdi.c` | 触发复位前二次复核未重读 `DEV_AD`、`FRAME_NO` 与事件时间，存在 ISR 竞态窗口 [F]。 | **已修复**：引入单调递增 `g_usb_session_gen`，最终复位前重核代次、配置态、地址、帧号与总线状态。 |
+| **W05** | **P2** | `usbd_ftdi.c` | `s_seen_active` 在 Suspend/Resume 或极快重枚举间可能残留跨会话状态 [F]。 | **已修复**：`RESET / DISCONNECTED / SUSPEND / RESUME / CONFIGURED` 均推进 `g_usb_session_gen`，看门狗检测到代次变化即重置基准并重新等待帧号推进。 |
+| **W06** | **P2** | `usbd_ftdi.c` | `SET_CONFIGURATION(0)` 清零 `g_usbd_core[0].configuration` 但不发回调，导致 `g_usb_configured` 残留 [F]。 | **已修复**：同时校验 `g_usb_configured && usb_device_is_configured(0)` 及 `g_usb_suspended \|\| usb_device_is_suspend(0)`。 |
+| **W07** | **P2** | `usbd_ftdi.c` | RV32 上 `volatile u64` 时间戳在 ISR 与主循环间非原子读写 [F]。 | **已修复**：看门狗统一使用 32 位 `uint32_t` 毫秒时间戳与无符号差值。 |
+| **W08** | **P2** | `usbd_ftdi.c` | `BKP_DR3` 先写计数后写快照，缺饱和保护。 | **已修复**：先写 `DR4/DR5`，再饱和递增 `DR3`（上限 `0xFFFF`），最后递增 `DR6`；启动初始化预开 `PWR/BKP` 时钟避免在 EP0 ISR 改写 `RCC`。 |
+| **诊断口** | **新增** | `usbd_ftdi.h/.c` | `wlink dump` 查 `BKP` 会反向诱发 USBHS 停帧。 | **已新增**：通过 `FT_ReadEE(0x5A10..0x5A14)` 无侵入回读 `DR3/DR4/DR5/DR6/spi_tmo`，`FT_WriteEE(0x5A1F, 0xC1EA)` 在主循环清零。 |
+
+- **实机验证闭环（`tests/test_usbhs_wdg_diag.py --sn 1549C1A --wlink-dev 0 --mode test-budget`）**：
+  - 清零前首读证实此前两轮注入已正确累计至 `wdg_cnt=2, last_frame=0x80FC`；执行 `FT_WriteEE(0x5A1F, 0xC1EA)` 后 5 项全部归零。
+  - **注入 #1**：`4.42 s` 自动重枚举恢复，`FT_ReadEE` 回读 `wdg_cnt=1, last_frame=0x423B, last_stat=0x1021, budget=1, spi_tmo=0` **PASS**。
+  - **注入 #2**：`4.56 s` 自动重枚举恢复，`FT_ReadEE` 回读 `wdg_cnt=2, last_frame=0x0014, last_stat=0x1021, budget=2, spi_tmo=0` **PASS**。
+  - **注入 #3（预算耗尽 `budget=2`）**：等待 `6.75 s` **未触发自动复位**（有效阻止重连风暴）；手工 `wlink -d 0 reset` 后回读 `wdg_cnt=2, budget=2` 保持一致 **PASS**。
+  - 同步通过 `tests/test_usb_mpsse_suite.py --sn 1549C1A` 全项（0.73 s **ALL PASS**）与 `19E80DA` 升级验证。
 
 ### 7.3 看门狗覆盖范围与局限 [F]
 - **可覆盖**：已枚举并观测到活动帧后出现 `FRAME_NO` 停走且未进入 `SUSPEND`/`BUS_RESET` 的故障。
@@ -147,7 +157,7 @@ wlink -d 0 resume
 
 ### 8.1 线上无污染长期观测（推荐立即执行）
 - 正常使用 `XL1549C1W` / `XL19E80D` 时**不接 `WCH-LinkE`**。
-- 若再次发生自然卡死，先观察 6 s 内设备是否自动重枚举恢复；恢复后仅用只读方式核查 `BKP_DR3/4/5`（注意：读 `BKP` 时不要在运行态用 `wlink --no-detach dump` 触发二次注入，建议后续通过 `FT_ReadEE` 扩展地址直接无侵入读出 `BKP_DR3/4/5`）。
+- 若再次发生自然卡死，先观察 6 s 内设备是否自动重枚举恢复；恢复后直接运行 `python tests/test_usbhs_wdg_diag.py --sn 1549C1A --mode read` 通过 `FT_ReadEE(0x5A10..0x5A14)` 无侵入读出 `BKP_DR3/4/5/6` 与 `spi_tmo`（全程不碰 `wlink`）。
 
 ### 8.2 根因隔离实验矩阵（如需彻底结案硬件/主机责任边界）
 1. **总线 SOF 实测（最高优先级）**：在主机与 CH32V307 之间串联 **USB 2.0 HS 协议分析仪**（普通低速逻辑分析仪无法可靠解码 480 Mbps HS），同时在 MCU 侧用独立 GPIO 输出心跳。若总线 SOF 持续存在而 `FRAME_NO` 停走，则实锤设备侧接收/PHY 异常；若总线 SOF 已停止，则归因主机/Hub 链路。

@@ -231,6 +231,7 @@ CH32V307 默认主频 144 MHz 且 `SetSysClockTo144_HSE()` 将 APB1 (PCLK1) 配�
 综合驱动逆向、实机验证与协议合规要求，固件在 `App/User/usbd_ftdi/usbd_ftdi.h` 中通过 3 个编译开关明确治理各通道（已彻底移除对 FT2232H/FT232H 不可用的 `0x20`–`0x23` 死代码与宏）：
 - **`FTDI_ENABLE_EEPROM_EXT_CMD`（默认 `1`，主通道）**：采用官方公开标准 API `FT_ReadEE (0x90)` / `FT_WriteEE (0x91)` 的超越界地址空间，全 FTDI 型号/全操作系统/全驱动版本通用、纯 EP0 控制传输、不切入也不打断 MPSSE/JTAG/UART 数据通路：
   - **版本查询**：`FT_ReadEE(h, 0x5A00..0x5A07, &word)` → 连续读 8 words（16 B，小端映射 `ftdi_fill_version_info()` 帧 `AC F0 <app_ver> <bl_ver> <hw_flags> <extra_intf> <uid_be> <is_hs> 55`，实测总耗时 `3.11 ms`）。
+  - **无侵入诊断遥测**：`FT_ReadEE(h, 0x5A10..0x5A14, &word)` → 只读返回 `BKP_DR3`（SOF 看门狗累计次数）、`BKP_DR4`（冻结 `FRAME_NO`）、`BKP_DR5`（`SUSPEND|MIS_ST`）、`BKP_DR6`（跨复位连续恢复预算 `0..2`）及 `g_jtag_spi_tmo_cnt`（低 16 位）；`FT_WriteEE(h, 0x5A1F, 0xC1EA)` 在主循环清零诊断计数。
   - **跳转 Bootloader**：`FT_WriteEE(h, 0x5AA5, 0xB007)` → 需同时匹配 16-bit 地址与 16-bit 魔术字（32-bit 联合校验，错值安全忽略），延迟 25 ms 待 EP0 Status ACK 后复位进 Bootloader。
   - **软复位**：`FT_WriteEE(h, 0x5AA4, 0x5253)` → 延迟 25 ms 后软复位重启。
 - **`FTDI_ENABLE_LEGACY_EP0_93_95`（默认 `0` 关闭）**：停用历史私有 EP0 请求 `0x93` / `0x94` / `0x95`，原因：`0x93`/`0x95` 与 `ftdibus.sys` 内部 `bRequest` 重号，且 D2XX 驱动无法下发任意 `bRequest`。

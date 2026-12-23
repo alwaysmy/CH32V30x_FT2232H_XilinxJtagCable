@@ -166,10 +166,19 @@ static inline void jtag_write_bulk4_fast(const uint8_t *src)
 
 #define XLINK_EE_INFO_BASE_WORD       0x5A00U /* FT_ReadEE(0x5A00..0x5A07) -> 8 words = 16B 版本帧 */
 #define XLINK_EE_INFO_WORD_COUNT      8U
+#define XLINK_EE_DIAG_WDG_CNT_WORD    0x5A10U /* FT_ReadEE -> BKP_DR3: SOF 看门狗累计触发次数 */
+#define XLINK_EE_DIAG_WDG_FRAME_WORD  0x5A11U /* FT_ReadEE -> BKP_DR4: 最后冻结 FRAME_NO */
+#define XLINK_EE_DIAG_WDG_STAT_WORD   0x5A12U /* FT_ReadEE -> BKP_DR5: (SUSPEND<<8)|MIS_ST */
+#define XLINK_EE_DIAG_WDG_BUDGET_WORD 0x5A13U /* FT_ReadEE -> BKP_DR6: 跨复位连续自动恢复计数 */
+#define XLINK_EE_DIAG_SPI_TMO_WORD    0x5A14U /* FT_ReadEE -> JTAG SPI 短包超时计数(低16位) */
+#define XLINK_EE_DIAG_CLEAR_WORD      0x5A1FU /* FT_WriteEE(0x5A1F, 0xC1EA) -> 清零 BKP_DR3..DR6 诊断记录 */
+#define XLINK_EE_DIAG_CLEAR_VAL       0xC1EAU
 #define XLINK_EE_JUMP_BL_WORD         0x5AA5U /* FT_WriteEE(0x5AA5, 0xB007) -> 进 Bootloader */
 #define XLINK_EE_JUMP_BL_VAL          0xB007U
 #define XLINK_EE_SYS_RESET_WORD       0x5AA4U /* FT_WriteEE(0x5AA4, 0x5253) -> 软复位 */
 #define XLINK_EE_SYS_RESET_VAL        0x5253U
+
+extern volatile uint32_t g_jtag_spi_tmo_cnt;
 
 #define SIO_JUMP_BOOTLOADER_REQUEST   0x93 /* [已停用，受 FTDI_ENABLE_LEGACY_EP0_93_95 控制] */
 #define SIO_JUMP_BOOTLOADER_MAGIC     0x5AA5 /* 安全验证值 */

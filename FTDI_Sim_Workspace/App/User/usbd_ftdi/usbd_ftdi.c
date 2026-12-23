@@ -895,8 +895,10 @@ void ftdi_fill_version_info(uint8_t resp[16])
 }
 
 static 	uint16_t eeprom_buf,data_buf;
+volatile uint32_t g_jtag_spi_tmo_cnt = 0U;
 #if defined(FTDI_ENABLE_EEPROM_EXT_CMD) && (FTDI_ENABLE_EEPROM_EXT_CMD == 1)
 static 	uint8_t  vcmd_resp_buf[16];
+static volatile uint8_t pending_diag_clear = 0U;
 #endif
 int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8_t **data, uint32_t *len)
 {
@@ -950,6 +952,16 @@ int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8
 			ftdi_fill_version_info(vcmd_resp_buf);
 			eeprom_buf = (uint16_t)vcmd_resp_buf[off] |
 			             ((uint16_t)vcmd_resp_buf[off + 1U] << 8);
+		}else if(setup->wIndex == XLINK_EE_DIAG_WDG_CNT_WORD){
+			eeprom_buf = BKP_ReadBackupRegister(BKP_DR3);
+		}else if(setup->wIndex == XLINK_EE_DIAG_WDG_FRAME_WORD){
+			eeprom_buf = BKP_ReadBackupRegister(BKP_DR4);
+		}else if(setup->wIndex == XLINK_EE_DIAG_WDG_STAT_WORD){
+			eeprom_buf = BKP_ReadBackupRegister(BKP_DR5);
+		}else if(setup->wIndex == XLINK_EE_DIAG_WDG_BUDGET_WORD){
+			eeprom_buf = BKP_ReadBackupRegister(BKP_DR6);
+		}else if(setup->wIndex == XLINK_EE_DIAG_SPI_TMO_WORD){
+			eeprom_buf = (uint16_t)(g_jtag_spi_tmo_cnt & 0xFFFFU);
 #endif
 		}else{
 			eeprom_buf = 0;
@@ -966,6 +978,9 @@ int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8
 			setup->wValue == XLINK_EE_SYS_RESET_VAL) {
 			pending_reset_deadline = time_ms + 25;
 			pending_reset_mode = 1;
+		} else if (setup->wIndex == XLINK_EE_DIAG_CLEAR_WORD &&
+			setup->wValue == XLINK_EE_DIAG_CLEAR_VAL) {
+			pending_diag_clear = 1U;
 		}
 #endif
 		break;
@@ -1210,9 +1225,10 @@ void ftdi_poll_extra_intf(void)
 }
 
 /* USBHS SOF 链路状态跟踪与看门狗取证快照（仅在 main() 顶层轮询，不进嵌套 soft_timer_task） */
-static volatile uint8_t  g_usb_configured = 0U;
-static volatile uint8_t  g_usb_suspended  = 0U;
-static volatile u64      g_usb_event_ts   = 0U;
+static volatile uint8_t  g_usb_configured  = 0U;
+static volatile uint8_t  g_usb_suspended   = 0U;
+static volatile uint32_t g_usb_event_ts_ms = 0U;
+static volatile uint32_t g_usb_session_gen = 0U;
 
 volatile uint32_t g_usbhs_wdg_recoveries   = 0U;
 volatile uint16_t g_usbhs_wdg_last_frame   = 0U;
@@ -1222,35 +1238,63 @@ volatile uint8_t  g_usbhs_wdg_last_suspend = 0U;
 #ifndef USBHS_SOF_WDG_ENABLE
 #define USBHS_SOF_WDG_ENABLE 1
 #endif
-#define XLINK_USBHS_MIS_SUSPEND   0x04U
-#define XLINK_USBHS_MIS_BUS_RESET 0x08U
+#define XLINK_USBHS_MIS_SUSPEND    0x04U
+#define XLINK_USBHS_MIS_BUS_RESET  0x08U
+#define XLINK_USBHS_WDG_MAX_BUDGET 2U
 
 void ftdi_usbhs_sof_wdg_poll(void)
 {
+#if defined(FTDI_ENABLE_EEPROM_EXT_CMD) && (FTDI_ENABLE_EEPROM_EXT_CMD == 1)
+	if (pending_diag_clear) {
+		pending_diag_clear = 0U;
+		RCC_APB1PeriphClockCmd(RCC_APB1Periph_PWR | RCC_APB1Periph_BKP, ENABLE);
+		PWR_BackupAccessCmd(ENABLE);
+		BKP_WriteBackupRegister(BKP_DR3, 0U);
+		BKP_WriteBackupRegister(BKP_DR4, 0U);
+		BKP_WriteBackupRegister(BKP_DR5, 0U);
+		BKP_WriteBackupRegister(BKP_DR6, 0U);
+		g_jtag_spi_tmo_cnt = 0U;
+	}
+#endif
 #if defined(USBHS_SOF_WDG_ENABLE) && (USBHS_SOF_WDG_ENABLE == 1)
-	static u64      s_sample_ts    = 0U;
-	static uint16_t s_last_frame   = 0U;
-	static uint16_t s_freeze_cnt   = 0U;
-	static uint8_t  s_seen_active  = 0U;
-	static u64      s_win_start_ms = 0U;
-	static uint8_t  s_win_hits     = 0U;
+	static uint32_t s_sample_ts       = 0U;
+	static uint32_t s_last_gen        = 0U;
+	static uint32_t s_healthy_start   = 0U;
+	static uint16_t s_last_frame      = 0U;
+	static uint16_t s_freeze_cnt      = 0U;
+	static uint8_t  s_seen_active     = 0U;
+	static uint8_t  s_budget_cleared  = 0U;
 
-	u64 now = time_ms;
-	if ((now - s_sample_ts) < 50U) {
+	/* RV32 上单次读取 32 位毫秒时间戳天然原子，无符号差值免疫回绕 */
+	uint32_t now = (uint32_t)time_ms;
+	if ((uint32_t)(now - s_sample_ts) < 50U) {
 		return;
 	}
 	s_sample_ts = now;
 
+	uint32_t gen = g_usb_session_gen;
+	if (gen != s_last_gen) {
+		s_last_gen      = gen;
+		s_freeze_cnt    = 0U;
+		s_seen_active   = 0U;
+		s_healthy_start = now;
+		s_last_frame    = USBHSD->FRAME_NO;
+		return;
+	}
+
 	uint8_t dev_ad = USBHSD->DEV_AD & 0x7FU;
 	uint8_t mis_st = USBHSD->MIS_ST;
+	bool    is_cfg = (g_usb_configured != 0U) && usb_device_is_configured(0);
+	bool    is_sus = (g_usb_suspended  != 0U) || usb_device_is_suspend(0);
 
 	/* 未枚举、已挂起、总线复位、IAP/复位中、或事件宽限期（250 ms）内一律解除武装 */
-	if (!g_usb_configured || g_usb_suspended || pending_reset_mode != 0U ||
+	if (!is_cfg || is_sus || pending_reset_mode != 0U ||
 	    dev_ad == 0U ||
 	    (mis_st & (XLINK_USBHS_MIS_SUSPEND | XLINK_USBHS_MIS_BUS_RESET)) != 0U ||
-	    (now - g_usb_event_ts) < 250U) {
-		s_freeze_cnt = 0U;
-		if (!g_usb_configured || dev_ad == 0U) {
+	    (uint32_t)(now - g_usb_event_ts_ms) < 250U) {
+		s_freeze_cnt    = 0U;
+		s_healthy_start = now;
+		if (!is_cfg || dev_ad == 0U) {
 			s_seen_active = 0U;
 		}
 		s_last_frame = USBHSD->FRAME_NO;
@@ -1260,8 +1304,9 @@ void ftdi_usbhs_sof_wdg_poll(void)
 	uint16_t frame_no = USBHSD->FRAME_NO;
 	if (!s_seen_active) {
 		if (frame_no != s_last_frame) {
-			s_seen_active = 1U;
-			s_last_frame = frame_no;
+			s_seen_active   = 1U;
+			s_last_frame    = frame_no;
+			s_healthy_start = now;
 		}
 		s_freeze_cnt = 0U;
 		return;
@@ -1270,50 +1315,64 @@ void ftdi_usbhs_sof_wdg_poll(void)
 	if (frame_no != s_last_frame) {
 		s_last_frame = frame_no;
 		s_freeze_cnt = 0U;
+		/* 连续健康收到有效帧满 60 s 后自动清零跨复位连续恢复预算 BKP_DR6（保留累计 DR3） */
+		if (!s_budget_cleared && (uint32_t)(now - s_healthy_start) >= 60000U) {
+			s_budget_cleared = 1U;
+			if (BKP_ReadBackupRegister(BKP_DR6) != 0U) {
+				RCC_APB1PeriphClockCmd(RCC_APB1Periph_PWR | RCC_APB1Periph_BKP, ENABLE);
+				PWR_BackupAccessCmd(ENABLE);
+				BKP_WriteBackupRegister(BKP_DR6, 0U);
+			}
+		}
 		return;
 	}
 
-	/* 50 ms × 60 = 连续 3.0 s FRAME_NO 纹丝不动（避开 2.048 s 帧号回绕） */
+	/* 采样间隔 >= 50 ms，连续 60 次（正常调度下名义约 3.0 s）FRAME_NO 无变化触发 */
 	if (++s_freeze_cnt < 60U) {
 		return;
 	}
 
-	/* 触发前二次复核，防窗口末尾刚好进入 Suspend / Bus Reset */
+	/* 触发前完整二次复核：重读会话代次、配置态、地址、帧号与总线状态，防 ISR 竞态 */
 	mis_st = USBHSD->MIS_ST;
-	if (!g_usb_configured || g_usb_suspended || pending_reset_mode != 0U ||
-	    (mis_st & (XLINK_USBHS_MIS_SUSPEND | XLINK_USBHS_MIS_BUS_RESET)) != 0U) {
+	dev_ad = USBHSD->DEV_AD & 0x7FU;
+	uint16_t frame_recheck = USBHSD->FRAME_NO;
+	if (g_usb_session_gen != gen ||
+	    !g_usb_configured || !usb_device_is_configured(0) ||
+	    g_usb_suspended || usb_device_is_suspend(0) ||
+	    pending_reset_mode != 0U || dev_ad == 0U ||
+	    frame_recheck != frame_no ||
+	    (mis_st & (XLINK_USBHS_MIS_SUSPEND | XLINK_USBHS_MIS_BUS_RESET)) != 0U ||
+	    (uint32_t)(now - g_usb_event_ts_ms) < 250U) {
 		s_freeze_cnt = 0U;
 		return;
 	}
 
-	/* 60 s 滑窗限频：最多允许 2 次自动重枚举，防止拔线外供电或持续异常引起重连风暴 */
-	if (s_win_hits == 0U || (now - s_win_start_ms) >= 60000U) {
-		s_win_start_ms = now;
-		s_win_hits = 0U;
-	}
-	if (s_win_hits >= 2U) {
+	/* 跨复位连续自动恢复预算（BKP_DR6）：最多连续自动恢复 2 次，防止持续异常引起重连风暴 */
+	RCC_APB1PeriphClockCmd(RCC_APB1Periph_PWR | RCC_APB1Periph_BKP, ENABLE);
+	PWR_BackupAccessCmd(ENABLE);
+	uint16_t bkp_budget = BKP_ReadBackupRegister(BKP_DR6);
+	if (bkp_budget >= XLINK_USBHS_WDG_MAX_BUDGET) {
 		s_freeze_cnt = 0U;
 		return;
 	}
-	s_win_hits++;
 
-	/* 保存取证快照（RAM + 跨复位持久化的 BKP_DR3/4/5） */
+	/* 先写冻结快照 DR4/DR5，再饱和递增累计次数 DR3，最后递增连续预算 DR6 */
 	uint8_t sus_reg = USBHSD->SUSPEND;
 	g_usbhs_wdg_recoveries++;
 	g_usbhs_wdg_last_frame   = frame_no;
 	g_usbhs_wdg_last_mis_st  = mis_st;
 	g_usbhs_wdg_last_suspend = sus_reg;
 
-	RCC_APB1PeriphClockCmd(RCC_APB1Periph_PWR | RCC_APB1Periph_BKP, ENABLE);
-	PWR_BackupAccessCmd(ENABLE);
-	uint16_t bkp_cnt = BKP_ReadBackupRegister(BKP_DR3);
-	BKP_WriteBackupRegister(BKP_DR3, (uint16_t)(bkp_cnt + 1U));
 	BKP_WriteBackupRegister(BKP_DR4, frame_no);
 	BKP_WriteBackupRegister(BKP_DR5, (uint16_t)(((uint16_t)sus_reg << 8) | mis_st));
+	uint16_t bkp_cnt = BKP_ReadBackupRegister(BKP_DR3);
+	if (bkp_cnt < 0xFFFFU) {
+		bkp_cnt++;
+	}
+	BKP_WriteBackupRegister(BKP_DR3, bkp_cnt);
+	BKP_WriteBackupRegister(BKP_DR6, (uint16_t)(bkp_budget + 1U));
 
-	/* 实测证实 CH32V307 无 USBHS AHB 硬件复位位，PHY/SIE 锁死后仅靠 FORCE_RST +
-	 * usb_dc_init() 无法解除（HOST_CTRL 停在 0x10 无法重枚举），必须断开 D+ 60 ms 后
-	 * 执行全芯片软复位（NVIC_SystemReset）以彻底复位 USBHS PHY 域 */
+	/* 实测路径中系统复位方案稳定恢复 USBHS 通信：断开 D+ 并等待名义 60 ms 后执行 NVIC_SystemReset */
 	led_set_configured(0);
 	usb_dc_deinit(0);
 	IWDG_ReloadCounter();
@@ -1329,9 +1388,10 @@ static void usbd_event_handler(uint8_t busid, uint8_t event)
 		case USBD_EVENT_ERROR: /** USB error reported by the controller */
 			break; 
 		case USBD_EVENT_RESET: /** USB reset */
-			g_usb_configured = 0U;
-			g_usb_suspended  = 0U;
-			g_usb_event_ts   = time_ms;
+			g_usb_configured  = 0U;
+			g_usb_suspended   = 0U;
+			g_usb_event_ts_ms = (uint32_t)time_ms;
+			g_usb_session_gen++;
 			led_set_configured(0);
 			g_usb_mps = USB_PACKET_SIZE;
 			jtag_init();
@@ -1356,26 +1416,32 @@ static void usbd_event_handler(uint8_t busid, uint8_t event)
 			USB_LOG_INFO("USBD Event: CONNECTED\n");
 			break;
 		case USBD_EVENT_DISCONNECTED:
-			g_usb_configured = 0U;
-			g_usb_suspended  = 0U;
+			g_usb_configured  = 0U;
+			g_usb_suspended   = 0U;
+			g_usb_event_ts_ms = (uint32_t)time_ms;
+			g_usb_session_gen++;
 			led_set_configured(0);
 			USB_LOG_INFO("USBD Event: DISCONNECTED\n");
 			break;
 		case USBD_EVENT_SUSPEND: /** USB connection suspended by the HOST */
-			g_usb_suspended = 1U;
+			g_usb_suspended   = 1U;
+			g_usb_event_ts_ms = (uint32_t)time_ms;
+			g_usb_session_gen++;
 			led_set_configured(0);
 			USB_LOG_INFO("USBD Event: SUSPEND\n");
 			break;
 		case USBD_EVENT_RESUME: /** USB connection resumed by the HOST */
-			g_usb_suspended = 0U;
-			g_usb_event_ts  = time_ms;
+			g_usb_suspended   = 0U;
+			g_usb_event_ts_ms = (uint32_t)time_ms;
+			g_usb_session_gen++;
 			led_set_configured(1);
 			USB_LOG_INFO("USBD Event: RESUME\n");
 			break;
 		case USBD_EVENT_CONFIGURED: /** USB configuration done */
-			g_usb_configured = 1U;
-			g_usb_suspended  = 0U;
-			g_usb_event_ts   = time_ms;
+			g_usb_configured  = 1U;
+			g_usb_suspended   = 0U;
+			g_usb_event_ts_ms = (uint32_t)time_ms;
+			g_usb_session_gen++;
 			led_set_configured(1);
 			g_usb_mps = (usbd_get_port_speed(busid) == USB_SPEED_HIGH)
 			            ? USB_HS_PACKET_SIZE : USB_FS_PACKET_SIZE;
@@ -1450,6 +1516,8 @@ struct usbd_interface *usbd_ftdi_init_intf(uint8_t busid, struct usbd_interface 
 
 void usb_dc_user_init(uint8_t busid, uintptr_t reg_base)
 {
+	/* 预先使能 PWR/BKP 时钟，确保 EP0 扩展诊断读取 BKP_DR3..DR6 时无需在 ISR 中改写 RCC */
+	RCC_APB1PeriphClockCmd(RCC_APB1Periph_PWR | RCC_APB1Periph_BKP, ENABLE);
 	jtag_init();
 
 #ifdef CONFIG_USBDEV_ADVANCE_DESC
