@@ -515,7 +515,7 @@
 ### 20.1 `XL1549C1W` USB `Pipe error` 现场 SWD 取证（非固件死机）
 在高频扫参切换期间观察到 `XL1549C1W` 在 Windows 侧返回 `Pipe error`，保持未复位现场通过板载 `WCH-LinkE` 读取 CH32V307RCT6 寄存器：
 - **CPU 与中断完全正常**：`dpc = 0x00008d76`（`led_hw_write`，`main.c:538` 主循环正常运行）、`mepc = 0x0000caa4`、`mcause = 0x80000055`（IRQ 85 = `USBHS_IRQn`）、`PFIC->ISR` 中 `USBHS_IRQn` 使能位正常、`IPR = 0`，无 HardFault 或关中断死锁。
-- **USBHS 寄存器状态健康但 SOF 停摆**：`CONTROL = 0x39`、`INT_EN = 0x27`、`DEV_AD = 0x15`（Addr 21）、`SPEED_TYPE = 0x01`（HS）、`UEP0/UEP5` 均处于正常 `NAK/ACK` 就绪态；但两次间隔 > 60 s 采样显示 **`USBHS->FRAME_NO` 始终冻结在 `0x4024` 不再递增**，证实是 Windows xHCI 主机端口停止发送 SOF（端口异常挂起），而当前固件未启用 `SUSPEND/RESUME` 自动重连。执行 `wlink reset` 重新拉起 D+ 后即刻恢复枚举与全功能通信。
+- **USBHS 寄存器状态健康但 SOF 停摆**：`CONTROL = 0x39`、`INT_EN = 0x27`、`DEV_AD = 0x15`（Addr 21）、`SPEED_TYPE = 0x01`（HS）、`UEP0/UEP5` 均处于正常 `NAK/ACK` 就绪态；两次间隔 > 60 s 采样显示 **`USBHS->FRAME_NO` 始终停在 `0x4024` 不再递增**（注：后续 `docs/USBHS_PHY_FREEZE_INVESTIGATION.md` 审计指出，缺少 USB 2.0 HS 协议分析仪时无法单凭寄存器断定是主机 xHCI 停发 SOF 还是设备 PHY/SIE 停止解析，且 `wlink` attach 本身存在观测侵入性）。执行 `wlink reset` 重新拉起 D+ 后即刻恢复枚举与全功能通信。
 
 ### 20.2 AG32VF303 商业 DAPLink（`LuatOS Air32 MINI DAPLink`）对照实测与 200 MHz PLL 工程存档
 将商业 **`LuatOS Air32 MINI DAPLink`**（`VID_0D28&PID_0204`，`CMSIS-DAP FW 2.1.0`，ARM 官方 DAPLink 架构）接入同一块 **AG32VF303（10 MHz HSI）** 进行背靠背对照：
@@ -770,15 +770,18 @@
     - `DAP_SWJ_Pins` 独立开漏拉低/释放回读：`4_PIN_ASSERT_READBACK: asserted_lo=True released_hi=True`（**PASS**）。
 
 
-#### 21.6.6 CH32V307 USBHS PHY/SIE 偶发锁死根因修复与 SOF 看门狗实机故障注入自愈验证（2026-12-23）
-- **现场取证结论（`XL1549C1W` 连续两天两次偶发假死）**：
-  - WCH-Link 无复位 attach 证实 CPU、PFIC（`USBHS IRQ 85`）、RCC 时钟、主循环（`soft_timer_task` ↔ `dap_transport_poll`）及 CherryUSB 端点 DMA 均正常；锁死点位于 USBHS PHY/SIE 硬件层：`USBHS->FRAME_NO` 停死（如 `0xC36C`），`SUSPEND = 0x00`（SE0），`MIS_ST = 0x21`（非 Suspend 非 Bus Reset），`INT_FG = 0x00`，期间 0 次 USBHS 中断。
-  - 反汇编同时暴露 CherryUSB CH32HS 移植层 P0 隐患：`usb_dc_init()` 中非 `volatile` 的 `phy_delay` 延时循环被 `GCC -Os` 完全优化消除，`USBHS_FORCE_RST` 复位脉宽与 PHY 稳定等待窗口均为 0；且 `USBHS_IRQn` 在端点与 `INT_FG` 就绪前即开启、`usb_dc_deinit()` 为空壳、`USBHS_LINESTATE_MASK` 误定义为 `(2 << 4)`、`USBD_IRQHandler()` 缺少 `ep_idx` 越界防护。
-- **关键实机硬件发现（`USBHS_FORCE_RST` vs `NVIC_SystemReset`）**：
-  - 实测发现 `wlink -d 0 --no-detach dump 0x40023400 16` + `resume` 可稳定复现与现场完全一致的 USBHS PHY/SIE 锁死（`FRAME_NO` 冻结、`MIS_ST = 0x21`）。
-  - 利用该故障注入手段实测证实：**CH32V307 的 `RCC->AHBRSTR` 寄存器无 `USBHS` 复位位**（仅支持 `USBFS`/`ETH_MAC`），PHY/SIE 锁死后仅执行 `usb_dc_deinit()`（含 `FORCE_RST` + `HOST_CTRL=0` + `RCC_USBHSPHYPLLALIVEcmd(DISABLE)`）再 `usb_dc_init()` 仍无法解除锁死（`HOST_CTRL` 停在 `0x10` 缺 bit 6 `0x40`，`DEV_AD = 0`，无法重枚举）；唯有断开 D+ 60 ms 后执行全芯片 **`NVIC_SystemReset()`** 才能彻底复位 USBHS PHY 域并在 2 秒内重新枚举恢复。
+#### 21.6.6 CH32V307 USBHS 帧号停滞故障缓解、SOF 看门狗实机注入验证与独立审计（2026-12-23）
+> 完整证据分级（`[F]/[D]/[H]/[U]`）、寄存器核对、`wlink` 注入边界与 `GPT-6.3 Astra (low)` 代码审计详见专项文档：[docs/USBHS_PHY_FREEZE_INVESTIGATION.md](USBHS_PHY_FREEZE_INVESTIGATION.md)。
+
+- **现场取证结论（`XL1549C1W` 连续两天两次偶发通信失效）**：
+  - 调试器接入前 Windows 侧已出现 `Pipe error`（`DEVPKEY_Device_ProblemCode = 0`）；WCH-Link attach 后观测到 CPU、PFIC（`USBHS IRQ 85`）、RCC 时钟、主循环（`soft_timer_task` ↔ `dap_transport_poll`）及 CherryUSB 端点 DMA 均正常，但 `USBHS->FRAME_NO` 长期停在固定值（如 `0xC36C`），`SUSPEND = 0x00`、`MIS_ST = 0x21`（非 Suspend 非 Bus Reset）、`INT_FG = 0x00`（注：因后续发现 `wlink --no-detach dump` 本身可诱发停帧且缺少 HS 总线分析仪，自然故障瞬间总线上是否仍有 SOF 及与注入故障的内部等价性仍标记为待独立验证）。
+  - 反汇编同时暴露 CherryUSB CH32HS 移植层 P0 隐患：`usb_dc_init()` 中非 `volatile` 的 `phy_delay` 延时循环被 `GCC -Os` 完全优化消除；且 `USBHS_IRQn` 在端点与 `INT_FG` 就绪前即开启、`usb_dc_deinit()` 为空壳、`USBHS_LINESTATE_MASK` 宏定义误为 `(2 << 4)`、`USBD_IRQHandler()` 缺少 `ep_idx` 越界防护。
+- **故障注入与恢复路径实测对比（局部 DCD 重初始化 vs 系统复位）**：
+  - 实测发现 `wlink -d 0 --no-detach dump 0x40023400 16`（及 `dump 0x40006C0C 12` 读 BKP）+ `resume` 可稳定诱发“调试器诱发的 USBHS 停帧故障”（`FRAME_NO` 冻结、`MIS_ST = 0x21`、OpenOCD `Pipe error`），适合作为 SOF 看门狗的故障注入手段。
+  - **已测试路径对比**：当前 WCH SDK（`ch32v30x.h:5806`）在 `RCC->AHBRSTR` 中仅公开定义 `OTGFSRST`/`DVPRST`/`ETHMACRST`，未定义 USBHS 专用复位位。实测第一版局部 DCD 恢复（`usb_dc_deinit()` + `Delay_Ms(60)` + `usb_dc_init()`）未能恢复枚举（回读 `HOST_CTRL = 0x10`、`DEV_AD = 0`、`FRAME_NO = 0`；独立审计补充指出该实验存在 `Delay_Ms/Us` 停用 `SysTick` 及 CherryUSB Core 未完整复位的软件混杂因素，且 `HOST_CTRL.bit6` 实为 `UH_SOF_FREE`，不能直接视为 PHY 锁定标志）。改用 `usb_dc_deinit(0)` + 名义 `60 ms` 等待 + `NVIC_SystemReset()` 后，连续两次故障注入均在 `< 6 s` 内稳定重枚举恢复（2/2 PASS）。
 - **P0 + P1 加固与实机闭环验证结果**：
   - **四目标零警告构建**：`App/build`（`text=36624`）、`App/build_a7`（`text=22816`）、`App/build_fs`（`text=36620`）、`App/build_ft232h`（`text=19448`）全部 0 警告 0 错误；反汇编确认 `<usbhs_busy_delay>`（`1200`/`600`/`25000`）完整保留。
   - **空闲抗误触发**：`XL1549C1W`（`1549C1A`）刷入新固件后连续空闲 6–12 s 零误触发，`XLinkStudio --info` 正常（`APP=V1.6.0 BL=V2.1.1 USB=HS EXTRA=WinUSB (MI_02)`）。
-  - **实机故障注入自愈闭环**：向运行中的 `1549C1A` 注入真实 USBHS 冻结（`FRAME_NO` 锁死于 `0x2200`）后不触碰 USB 线缆与调试器，等待 6 s 内看门狗自动完成 3.0 s 冻结判定 → 写跨复位取证寄存器 `BKP_DR3/4/5`（实读 `0x40006C0C`: `DR3=0x0001` 次数, `DR4=0x2200` 冻结帧号, `DR5=0x0021` `SUSPEND|MIS_ST`）→ 断开 D+ 60 ms → `NVIC_SystemReset()` → Windows 自动重枚举 `1549C1A`（`USB=HS`）；自愈后立即执行 OpenOCD SWD `nRST` 回归（`AFTER_CONNECT_RESET: 0x04000000`, `AFTER_HW_SRST: 0x04000000`）**全通**。
+  - **实机故障注入自愈闭环**：向运行中的 `1549C1A` 注入 USBHS 停帧（`FRAME_NO` 停于 `0x2200`）后不触碰 USB 线缆与调试器，6 s 内看门狗完成名义 `3.0 s` 停帧判定 → 写跨复位取证寄存器 `BKP_DR3/4/5`（首轮注入后实读 `0x40006C0C`: `DR3=0x0001` 次数, `DR4=0x2200` 冻结帧号, `DR5=0x0021` `SUSPEND|MIS_ST`）→ `usb_dc_deinit(0)` 等待名义 `60 ms` → `NVIC_SystemReset()` → Windows 自动重枚举 `1549C1A`（`USB=HS`）；自愈后立即执行 OpenOCD SWD `nRST` 回归（`AFTER_CONNECT_RESET: 0x04000000`, `AFTER_HW_SRST: 0x04000000`）**全通**。
   - **双板同步升级**：`A7_CH32V305`（`19E80DA`）同步经免驱 `XLinkStudio --flash` 升级 `App/build_a7`（`22,948 B`），校验与 `USB=HS` 枚举全通。
+  - **二期已知改进项**：`GPT-6.3 Astra (low)` 独立审计识别出 RAM `s_win_hits` 无法跨系统复位生效、MPSSE 超时后需中止返回错误等改进项，已登记于 `docs/USBHS_PHY_FREEZE_INVESTIGATION.md` §7.2。
