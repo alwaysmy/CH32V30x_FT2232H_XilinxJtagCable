@@ -57,18 +57,19 @@
 
 ### 4.1 WCH-LinkE（仅 RV + SDI）同机常驻共存方案
 - **定位与驱动路线**：采用自研 WCH-LinkE（仅保留 RISC-V + SDI 调试通道）实现，**不追求兼容官方 `1A86:8010/8012` VID/PID**，而是绑定自定义 USB 接口 + 自维护 OpenOCD 分支驱动。因此可与 FTDI（FPGA JTAG）及 CMSIS-DAP v2（ARM SWD）在单颗 CH32V305/307 上**同机常驻共存**，直接适配 CH32 + FPGA 混合开发板。
-- **CH32V305/307 USBHS 硬件端点约束（共 8 对：`UEP0 ~ UEP7`）**：
+- **CH32V305/307 USBHS 硬件端点约束（实测确认为 16 组：`UEP0 ~ UEP15`）**：
+  - 官方数据手册 `CH32V307DS0.PDF`（V3.8 §2.5.22）与应用手册 `CH32FV2x_V3xRM.PDF`（V2.5 §22.2.2）均确认设备模式提供 `UEP0..UEP15` 共 **16 组双向端点**（早期 V2.x 手册曾误标为 8 组）；`CH32V307RCT6`（`XL1549C1W`）实板将 CMSIS-DAP v2 挂到 `EP9 (0x09/0x89, MPS=512)` 连续 500 次 Bulk 双向收发 `46.1 ms`（`10,841 pkt/s`）零错误通过，同时 `EP1/EP2` MPSSE 回归全绿。
   - 当前三接口已占：`EP0`（控制）、`EP1 IN / EP2 OUT`（FTDI Ch A JTAG）、`EP3 IN / EP4 OUT`（FTDI Ch B UART）、`EP5 IN/OUT`（CMSIS-DAP v2 WinUSB）。
-  - 剩余硬件端点：`EP6`、`EP7`（2 对双向端点）。
+  - 剩余硬件端点：`EP6 ~ EP15`（10 组双向端点），即便演进为 **FT4232H（`EP1..EP8`）+ CMSIS-DAP v2（`EP9`）+ WCH-LinkE（`EP10`）** 也仍有 5 组富余。
   - **共存/取舍策略**：
-    1. **方案 A（四接口全量常驻）**：自研 WCH-LinkE（RV+SDI）收口为 1 对 Bulk 端点（`EP6 IN/OUT`，可选 `EP7` 作辅助端点），即可与 `FT2232H + CMSIS-DAP v2` 硬件无冲突共存。
-    2. **方案 B（按板型编译取舍）**：若需更多端点或严格控制 CH32V305 RAM，可通过现有编译开关灵活裁剪——例如 `FT232H（单 JTAG）+ WCH-LinkE + DAP`（释放 Ch B UART 的 `EP3/EP4` 与 ~13 KB RAM），或 `FT2232H + WCH-LinkE`（释放 DAP 的 `EP5` 与 ~8 KB RAM）。
+    1. **方案 A（四接口全量常驻）**：自研 WCH-LinkE（RV+SDI）收口为 1 对 Bulk 端点（`EP6 IN/OUT`，或 FT4232H 形态下的 `EP10 IN/OUT`），与 FTDI + CMSIS-DAP v2 硬件无冲突共存。
+    2. **方案 B（按板型 RAM 预算裁剪）**：CH32V305 真正瓶颈是 32 KB SRAM 而非端点数，可通过编译开关灵活裁剪——例如 `FT232H（单 JTAG）+ WCH-LinkE + DAP`（释放 Ch B UART 的 ~13 KB RAM），或 `FT2232H + WCH-LinkE`（释放 DAP 的 ~8 KB RAM）。
 
 ### 4.2 CH32V305（32 KB RAM）资源优化与裁剪 Trade-off
 - **已落地的零损失优化（无功能/性能副作用）**：
   - `USB_NOCACHE_RAM_SECTION` 置空：CH32V305/307（QingKe V4F）无 D-Cache，所有 USB DMA 缓冲归入 `.bss`（自动清零，Flash 直降 `16.6 KB`）。
   - `CONFIG_USB_MEMCPY_DISABLE` + `led_status.c` 32 位时间戳除法：消除 3 份 `usb_memcpy.isra.0` 及 `__udivdi3`/`__umoddi3`（Flash 再降 `~3.1 KB`）。
-  - `USB_NUM_BIDIR_ENDPOINTS = 8`：精确匹配 CH32 USBHS 硬件 8 端点（RAM 降 `328 B`）。
+  - `USB_NUM_BIDIR_ENDPOINTS = 16`：对齐 CH32 USBHS 硬件 16 端点（`UEP0..UEP15`），较 8 端点配置仅多占 `328 B` `.bss`（CH32V305 32 KB RAM 仍有余量）。
   - 链接脚本按板型拆分：`PMODMASTER` 使用 `App/Ld/Link_V307_64K.ld`（`236K Flash / 64K RAM`），`A7_CH32V305` 保持 `App/Ld/Link.ld`（`108K Flash / 32K RAM`）。
 - **CH32V305 32 KB RAM 进一步裁剪旋钮（接入 WCH-LinkE 时按需启用，收益与代价对照）**：
 

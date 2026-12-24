@@ -41,9 +41,9 @@
  * land in .bss (zero-initialized at boot and zero Flash footprint). */
 #define USB_NOCACHE_RAM_SECTION
 
-/* CH32V305/V307 USBHS hardware has 8 bidirectional endpoints (UEP0..UEP7). */
+/* CH32V305/V307 USBHS hardware has 16 bidirectional endpoints (UEP0..UEP15). */
 #ifndef USB_NUM_BIDIR_ENDPOINTS
-#define USB_NUM_BIDIR_ENDPOINTS 8
+#define USB_NUM_BIDIR_ENDPOINTS 16
 #endif
 
 /* use usb_memcpy default for high performance but cost more flash memory.
