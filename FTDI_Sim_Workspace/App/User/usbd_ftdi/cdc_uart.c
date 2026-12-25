@@ -108,9 +108,9 @@ static void usart2_apply_config(void)
 
 	uint16_t ctlr1 = USART_Mode_Tx | USART_Mode_Rx;
 	if (cur_parity == 1) {
-		ctlr1 |= USART_Parity_Odd | USART_WordLength_9b;
+		ctlr1 |= USART_Parity_Odd | ((cur_databits == 7U) ? USART_WordLength_8b : USART_WordLength_9b);
 	} else if (cur_parity == 2) {
-		ctlr1 |= USART_Parity_Even | USART_WordLength_9b;
+		ctlr1 |= USART_Parity_Even | ((cur_databits == 7U) ? USART_WordLength_8b : USART_WordLength_9b);
 	} else {
 		ctlr1 |= USART_Parity_No | USART_WordLength_8b;
 	}

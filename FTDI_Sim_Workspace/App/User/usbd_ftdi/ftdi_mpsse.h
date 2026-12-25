@@ -124,6 +124,7 @@
 #define CTRL_RTCK      0x08
 
 #ifndef __ASSEMBLY__
+void mpsse_purge_tx(void);
 void mpsse_reset(void);
 #endif
 

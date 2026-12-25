@@ -44,24 +44,24 @@ static inline void set_tck(int val)
 /* 提前声明控制标志，供内部回环 (0x84/0x85) 使用 */
 static int m_ctrl = CTRL_DIV5;
 
-u8 jtag_trans_lsb_0_c(u8 data, u16 bcnt, u16 delay);
-u8 jtag_trans_lsb_1_c(u8 data, u16 bcnt, u16 delay);
-u8 jtag_trans_msb_0_c(u8 data, u16 bcnt, u16 delay);
-u8 jtag_trans_msb_1_c(u8 data, u16 bcnt, u16 delay);
-u8 jtag_trans_tms_0_c(u8 data, u16 bcnt, u16 delay);
-u8 jtag_trans_tms_1_c(u8 data, u16 bcnt, u16 delay);
+u8 jtag_trans_lsb_0_c(u8 data, u16 bcnt, u32 delay);
+u8 jtag_trans_lsb_1_c(u8 data, u16 bcnt, u32 delay);
+u8 jtag_trans_msb_0_c(u8 data, u16 bcnt, u32 delay);
+u8 jtag_trans_msb_1_c(u8 data, u16 bcnt, u32 delay);
+u8 jtag_trans_tms_0_c(u8 data, u16 bcnt, u32 delay);
+u8 jtag_trans_tms_1_c(u8 data, u16 bcnt, u32 delay);
 
-static inline void jtag_half_delay(u16 delay)
+static inline void jtag_half_delay(u32 delay)
 {
-    if (delay > 1) {
-        for (volatile u32 d = 1; d < delay; d++) {
+    if (delay > 1U) {
+        for (volatile u32 d = 1U; d < delay; d++) {
             asm volatile ("nop");
         }
     }
 }
 
 // LSB first, TCK starts at 0, write on falling (-ve), sample on rising (+ve)
-u8 jtag_trans_lsb_0_c(u8 data, u16 bcnt, u16 delay)
+u8 jtag_trans_lsb_0_c(u8 data, u16 bcnt, u32 delay)
 {
     u8 rdata = 0;
     u32 tdo_bit;
@@ -100,7 +100,7 @@ u8 jtag_trans_lsb_0_c(u8 data, u16 bcnt, u16 delay)
 }
 
 // LSB first, TCK starts at 1, write on rising (+ve), sample on falling (-ve)
-u8 jtag_trans_lsb_1_c(u8 data, u16 bcnt, u16 delay)
+u8 jtag_trans_lsb_1_c(u8 data, u16 bcnt, u32 delay)
 {
     u8 rdata = 0;
     u32 tdo_bit;
@@ -139,7 +139,7 @@ u8 jtag_trans_lsb_1_c(u8 data, u16 bcnt, u16 delay)
 }
 
 // MSB first, TCK starts at 0, write on falling (-ve), sample on rising (+ve)
-u8 jtag_trans_msb_0_c(u8 data, u16 bcnt, u16 delay)
+u8 jtag_trans_msb_0_c(u8 data, u16 bcnt, u32 delay)
 {
     u8 rdata = 0;
     u32 tdo_bit;
@@ -178,7 +178,7 @@ u8 jtag_trans_msb_0_c(u8 data, u16 bcnt, u16 delay)
 }
 
 // MSB first, TCK starts at 1, write on rising (+ve), sample on falling (-ve)
-u8 jtag_trans_msb_1_c(u8 data, u16 bcnt, u16 delay)
+u8 jtag_trans_msb_1_c(u8 data, u16 bcnt, u32 delay)
 {
     u8 rdata = 0;
     u32 tdo_bit;
@@ -217,7 +217,7 @@ u8 jtag_trans_msb_1_c(u8 data, u16 bcnt, u16 delay)
 }
 
 // TMS mode, TCK starts at 0, write on falling (-ve), sample on rising (+ve)
-u8 jtag_trans_tms_0_c(u8 data, u16 bcnt, u16 delay)
+u8 jtag_trans_tms_0_c(u8 data, u16 bcnt, u32 delay)
 {
     u8 rdata = 0;
     u32 tdo_bit;
@@ -256,7 +256,7 @@ u8 jtag_trans_tms_0_c(u8 data, u16 bcnt, u16 delay)
 }
 
 // TMS mode, TCK starts at 1, write on rising (+ve), sample on falling (-ve)
-u8 jtag_trans_tms_1_c(u8 data, u16 bcnt, u16 delay)
+u8 jtag_trans_tms_1_c(u8 data, u16 bcnt, u32 delay)
 {
     u8 rdata = 0;
     u32 tdo_bit;
@@ -514,18 +514,24 @@ static int m_slen;
 static int m_div;
 static uint8_t m_buf[4];
 
-u8 (*jtag_trans_func)(u8 data, u16 bcnt, u16 delay);
+u8 (*jtag_trans_func)(u8 data, u16 bcnt, u32 delay);
 
 int jtag_delay_value = 0;
 
 static void jtag_set_delay(int div);
 
-void mpsse_reset(void)
+void mpsse_purge_tx(void)
 {
+	/* 仅复位命令解析状态机，保留时钟分频/5分频/Loopback/GPIO 方向与电平（对齐 FT2232H PURGE_TX） */
 	m_state = MPSSE_IDLE;
 	m_cmd = 0;
 	m_len = 0;
 	m_slen = 0;
+}
+
+void mpsse_reset(void)
+{
+	mpsse_purge_tx();
 	m_div = 0;
 	m_ctrl = CTRL_DIV5;
 	jtag_delay_value = 0;
@@ -533,6 +539,10 @@ void mpsse_reset(void)
 	adbus_dir = 0x0B;
 	acbus_val = 0xFF;
 	acbus_dir = 0x00;
+	gpio_mode(TCK_GROUP, GPIO_TCK, DIR_OUT, 1);
+	gpio_mode(TDI_GROUP, GPIO_TDI, DIR_OUT, 1);
+	gpio_mode(TDO_GROUP, GPIO_TDO, DIR_IN , 1);
+	gpio_mode(TMS_GROUP, GPIO_TMS, DIR_OUT, 1);
 	release_ext_mpsse_pins();
 	jtag_set_delay(0);
 }
